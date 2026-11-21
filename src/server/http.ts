@@ -63,6 +63,7 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
     autostart: await getAutostart().catch(() => false),
     overlayUrl: `http://127.0.0.1:${app.port}/overlay`,
     overlayLoader: app.loaderPath,
+    chat: app.chatStatus(),
   }));
 
   // Статистика стрима: снимок и всё для настройки дока и overlay.
@@ -86,14 +87,28 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
       ...app.statsPayload(),
       setup: {
         dockLoader: app.statsLoaders.dock, overlayLoader: app.statsLoaders.overlay, counterLoader: app.statsLoaders.counter,
+        chatDockLoader: app.statsLoaders.chatDock, chatOverlayLoader: app.statsLoaders.chatOverlay,
+        chatDockUrl: `http://127.0.0.1:${app.port}/chat/dock`, chatOverlayUrl: `http://127.0.0.1:${app.port}/chat/overlay`,
         dockUrl: `http://127.0.0.1:${app.port}/stats/dock`, overlayUrl: `http://127.0.0.1:${app.port}/stats/overlay`, counterUrl: `http://127.0.0.1:${app.port}/stats/counter`,
         streamApp: s.streamApp,
         obs: { fileFound: cfg.fileFound, enabled: cfg.enabled, port: cfg.port, passwordFromFile: cfg.fromFile, passwordSet: !!s.obsWsPassword, portManual: s.obsWsPort },
         clients: app.hub.statsClientCount,
-        sources: app.hub.statsSources(),
+        sources: { ...app.hub.statsSources(), ...app.hub.chatSources() },
       },
     };
   });
+
+  // 2.1.0: общий чат.
+  add('GET', '/api/chat', () => ({ chat: app.chatStatus() }));
+  add('POST', '/api/chat/send', async (_q, _r, _p, body) => {
+    const b = (body ?? {}) as { text?: unknown; twitch?: unknown; youtube?: unknown };
+    try { return await app.sendChat(String(b.text ?? ''), { twitch: b.twitch === true, youtube: b.youtube === true }); } catch (e) { throw new HttpError(400, (e as Error).message); }
+  });
+  add('POST', '/api/youtube/login', async () => {
+    try { return await app.youtubeAuth.startLogin(); } catch (e) { throw new HttpError(400, (e as Error).message); }
+  });
+  add('POST', '/api/youtube/cancel', () => { app.youtubeAuth.cancelLogin(); return { ok: true }; });
+  add('POST', '/api/youtube/logout', async () => { await app.youtubeAuth.logout(); app.journal('info', 'chat', 'Выполнен выход из YouTube'); return { ok: true }; });
 
   add('POST', '/api/auth/login', async () => app.auth.startLogin());
   add('POST', '/api/auth/cancel', () => { app.auth.cancelLogin(); return { ok: true }; });
@@ -153,6 +168,14 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
       app.journal('info', 'settings', note); // сам токен в журнал не пишется
     }
     if (Object.keys(ok).some((k) => k.startsWith('statsOverlay')) || ok.language !== undefined) app.hub.broadcastStats(app.statsPayload());
+    // Общий чат: Client ID / secret Google сменились — прежний вход недействителен; оформление — страницам чата.
+    if ((ok.youtubeClientId !== undefined && ok.youtubeClientId !== before.youtubeClientId) || (ok.youtubeClientSecret !== undefined && ok.youtubeClientSecret !== before.youtubeClientSecret)) {
+      await app.youtubeAuth.clientChanged();
+      if (ok.youtubeClientSecret !== undefined) app.journal('info', 'settings', ok.youtubeClientSecret ? 'Client secret Google сохранён.' : 'Client secret Google удалён.');
+    }
+    if (ok.chatYoutube !== undefined || ok.chatTwitch !== undefined) { app.youtube.kick(); app.pushChatStatus(); }
+    if (Object.keys(ok).some((k) => k.startsWith('chatOverlay')) || ok.language !== undefined || ok.panelTheme !== undefined) app.refreshChatPages();
+    if (ok.chatOverlay === 'all' && before.chatOverlay !== 'all') app.journal('warn', 'chat', 'Включён общий чат на экране стрима: при одновременной трансляции на Twitch и другие площадки это нарушает правила Twitch');
     if (ok.klipyApiKey !== undefined || ok.freesoundApiKey !== undefined) {
       app.finder.registerKeys();
       const which = [ok.klipyApiKey !== undefined ? 'Klipy' : '', ok.freesoundApiKey !== undefined ? 'Freesound' : ''].filter(Boolean).join(' и ');
@@ -531,6 +554,8 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
       if (url.pathname.startsWith('/overlay/')) return serveStatic(res, path.join(PUBLIC_DIR, 'overlay'), url.pathname.slice('/overlay/'.length), req);
       if (url.pathname === '/stats/dock' || url.pathname === '/stats/overlay' || url.pathname === '/stats/counter') return serveStatic(res, path.join(PUBLIC_DIR, 'stats'), url.pathname.slice('/stats/'.length) + '.html', req);
       if (url.pathname.startsWith('/stats/')) return serveStatic(res, path.join(PUBLIC_DIR, 'stats'), url.pathname.slice('/stats/'.length), req);
+      if (url.pathname === '/chat/dock' || url.pathname === '/chat/overlay') return serveStatic(res, path.join(PUBLIC_DIR, 'chat'), url.pathname.slice('/chat/'.length) + '.html', req);
+      if (url.pathname.startsWith('/chat/')) return serveStatic(res, path.join(PUBLIC_DIR, 'chat'), url.pathname.slice('/chat/'.length), req);
       if (url.pathname === '/panel') { res.writeHead(302, { Location: '/panel/' }); res.end(); return; }
       if (url.pathname.startsWith('/panel/')) return serveStatic(res, path.join(PUBLIC_DIR, 'panel'), url.pathname.slice('/panel/'.length) || 'index.html', req);
       if (url.pathname.startsWith('/media/')) return serveMedia(app, req, res, url.pathname.slice('/media/'.length));

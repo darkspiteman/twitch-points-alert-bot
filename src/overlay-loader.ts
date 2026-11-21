@@ -25,18 +25,22 @@ const LOADER_TEXT = {
 };
 
 /** Что открывает загрузчик: overlay оповещений, док статистики (текст ожидания виден и в OBS) или overlay статистики. */
-export type LoaderKind = 'overlay' | 'stats-dock' | 'stats-overlay' | 'counter';
-const LOADER_TARGET: Record<LoaderKind, string> = { overlay: '/overlay?via=file', 'stats-dock': '/stats/dock?via=file', 'stats-overlay': '/stats/overlay?via=file', counter: '/stats/counter?via=file' };
+export type LoaderKind = 'overlay' | 'stats-dock' | 'stats-overlay' | 'counter' | 'chat-dock' | 'chat-overlay';
+const LOADER_TARGET: Record<LoaderKind, string> = { overlay: '/overlay?via=file', 'stats-dock': '/stats/dock?via=file', 'stats-overlay': '/stats/overlay?via=file', counter: '/stats/counter?via=file', 'chat-dock': '/chat/dock?via=file', 'chat-overlay': '/chat/overlay?via=file' };
 const LOADER_TITLE: Record<LoaderKind, { ru: string; en: string }> = {
   overlay: { ru: LOADER_TEXT.ru.title, en: LOADER_TEXT.en.title },
   'stats-dock': { ru: 'Twitch Alert Bot — загрузчик панели статистики', en: 'Twitch Alert Bot — stats dock loader' },
   'stats-overlay': { ru: 'Twitch Alert Bot — загрузчик overlay статистики', en: 'Twitch Alert Bot — stats overlay loader' },
   counter: { ru: 'Twitch Alert Bot — загрузчик счётчиков', en: 'Twitch Alert Bot — counters loader' },
+  'chat-dock': { ru: 'Twitch Alert Bot — загрузчик дока чата', en: 'Twitch Alert Bot — chat dock loader' },
+  'chat-overlay': { ru: 'Twitch Alert Bot — загрузчик чата на экране', en: 'Twitch Alert Bot — chat overlay loader' },
 };
 export const STATS_DOCK_FILE = 'stats-dock.html';
 export const STATS_OVERLAY_FILE = 'stats-overlay.html';
 export const COUNTER_FILE = 'counter-overlay.html';
-export interface StatsLoaders { dock: string; overlay: string; counter: string }
+export const CHAT_DOCK_FILE = 'chat-dock.html';
+export const CHAT_OVERLAY_FILE = 'chat-overlay.html';
+export interface StatsLoaders { dock: string; overlay: string; counter: string; chatDock: string; chatOverlay: string }
 
 export function loaderHtml(port: number, lang: 'ru' | 'en' = 'ru', kind: LoaderKind = 'overlay'): string {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`Неверный порт: ${port}`);
@@ -68,7 +72,7 @@ export function loaderHtml(port: number, lang: 'ru' | 'en' = 'ru', kind: LoaderK
   var inStreamApp = typeof window.obsstudio !== 'undefined' || /\\bOBS\\/|\\bSLD\\b|Streamlabs/i.test(ua);
   var s = document.getElementById('s');
   // В OBS/Streamlabs ничего не показываем (зрители не должны видеть служебный текст).
-  ${kind === 'stats-dock' ? "s.style.display = 'block'; // док виден только стримеру" : "if (!inStreamApp) s.style.display = 'block';"}
+  ${kind === 'stats-dock' || kind === 'chat-dock' ? "s.style.display = 'block'; // док виден только стримеру" : "if (!inStreamApp) s.style.display = 'block';"}
   s.textContent = ${JSON.stringify(L.waiting)} + PORT + ')…';
   var attempt = 0;
   var done = false;
@@ -127,6 +131,8 @@ export function writeStatsLoaders(dir: string, port: number, lang: 'ru' | 'en' =
     dock: writeLoader(dir, port, lang, 'stats-dock', STATS_DOCK_FILE),
     overlay: writeLoader(dir, port, lang, 'stats-overlay', STATS_OVERLAY_FILE),
     counter: writeLoader(dir, port, lang, 'counter', COUNTER_FILE),
+    chatDock: writeLoader(dir, port, lang, 'chat-dock', CHAT_DOCK_FILE),
+    chatOverlay: writeLoader(dir, port, lang, 'chat-overlay', CHAT_OVERLAY_FILE),
   };
 }
 

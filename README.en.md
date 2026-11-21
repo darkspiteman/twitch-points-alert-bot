@@ -82,6 +82,19 @@ use **“Create your own copy in Twitch…”** for that.
 **Media library → Find online**: memes and clips from Klipy, sounds from Freesound (free API keys in **Settings → Service keys**)
 and downloads from a direct link. **“＋ Reward”** creates a Twitch reward with the file in one click.
 
+## Combined chat (Twitch + YouTube)
+
+The **“Chat”** section shows Twitch and YouTube chat in one feed, and you can write to all platforms at once. The same chat works as an
+OBS dock (“OBS / Streamlabs” → “Chat dock”).
+
+- **Twitch:** after updating, click “Sign in again” once — Twitch will ask for permission to read and write chat.
+- **YouTube:** only through the official YouTube API. Once (about 10 minutes) create a free Google Cloud project — step-by-step guide in
+  “Chat” → “Platforms”. The free quota covers about 5 hours of streaming per day.
+- **Chat on stream** is optional (“OBS / Streamlabs” → “Chat on stream”) and off by default. When simulcasting to Twitch and other
+  platforms, Twitch rules allow showing viewers only Twitch chat; a combined chat on stream is at your own risk. The bot doesn’t send
+  links to other platforms to Twitch chat. More in “Chat” → “Platform rules”.
+- Chat messages are kept only in the bot’s memory and disappear when it closes.
+
 ## Everyday use
 
 - Start “Twitch Alert Bot” from the desktop, or turn on **Settings → System → Start the bot with Windows**.

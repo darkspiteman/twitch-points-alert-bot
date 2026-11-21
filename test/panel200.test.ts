@@ -59,7 +59,7 @@ test('палитра панели: проверка значения, по ум�
 test('метки источников: док, overlay и счётчики считаются по виду страницы, предпросмотры панели — нет', async () => {
   const { port } = await startApp();
   const sources = async () => ((await (await api(port, 'GET', '/api/stats')).json()) as { setup: { sources: Record<string, { count: number; app: string | null }> } }).setup.sources;
-  assert.deepEqual(await sources(), { dock: { count: 0, app: null }, overlay: { count: 0, app: null }, counter: { count: 0, app: null } });
+  assert.deepEqual(await sources(), { dock: { count: 0, app: null }, overlay: { count: 0, app: null }, counter: { count: 0, app: null }, chatDock: { count: 0, app: null }, chatOverlay: { count: 0, app: null } });
   const dock = await openStats(port, '?kind=dock', 'Mozilla/5.0 (Windows NT 10.0) OBS/31.0.0 Chrome/116');
   await openStats(port, '?kind=overlay&preview=1', 'Mozilla/5.0 Chrome/130');
   await openStats(port, '?kind=counter', 'Mozilla/5.0 Chrome/130');

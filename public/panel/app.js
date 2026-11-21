@@ -120,7 +120,10 @@
   var S = null; // полный state с сервера
   var page = 'pult';
   // Открытые вкладки страниц (2.0.0).
-  var TABS = { stream: 'now', media: 'files', settings: 'main', log: 'events' };
+  // Публичная страница бота и политика конфиденциальности — для экрана «Branding» в Google Cloud (чат YouTube).
+  var YT_HOME = 'https://github.com/darkspiteman/twitch-points-alert-bot';
+  var YT_PRIVACY = YT_HOME + '/blob/main/PRIVACY.md';
+  var TABS = { stream: 'now', chat: 'chat', media: 'files', settings: 'main', log: 'events' };
   // Старые адреса страниц (закладки, ссылки из прошлых версий).
   var PAGE_ALIASES = { home: ['pult'], stats: ['stream'], find: ['media', 'find'] };
   var ws = null;
@@ -159,6 +162,7 @@
       else if (m.type === 'event') { S.events.unshift(m.event); S.events = S.events.slice(0, 200); if (page === 'pult') renderAttention(); if (page === 'log' && TABS.log === 'events') renderLog(); }
       else if (m.type === 'invalidate' && m.what === 'counters') { if (page === 'stream' && TABS.stream === 'counters') renderCountersCard(); }
       else if (m.type === 'invalidate') reloadSoon();
+      else if (m.type === 'chat') { S.chat = m.chat; if (page === 'chat') renderChatParts(); if (page === 'obs') renderObsStates(); }
       else if (m.type === 'update') { S.update = m.update; renderUpdateUi(); if (page === 'settings' && TABS.settings === 'system') renderSettings(); }
     };
     ws.onclose = function () {
@@ -195,7 +199,7 @@
   }
 
   // ---------------- язык ----------------
-  var NAV = { sub: 'оповещения о наградах', 'g-live': 'Во время стрима', pult: 'Пульт', stream: 'Стрим', 'g-content': 'Контент', rewards: 'Награды', media: 'Медиатека', voice: 'Озвучка', 'g-connect': 'Подключение', 'g-system': 'Система', settings: 'Настройки', log: 'Журнал', help: 'Помощь', support: 'Поддержать автора', 'g-conn': 'Подключения' };
+  var NAV = { sub: 'оповещения о наградах', 'g-live': 'Во время стрима', pult: 'Пульт', stream: 'Стрим', chat: 'Чат', 'g-content': 'Контент', rewards: 'Награды', media: 'Медиатека', voice: 'Озвучка', 'g-connect': 'Подключение', 'g-system': 'Система', settings: 'Настройки', log: 'Журнал', help: 'Помощь', support: 'Поддержать автора', 'g-conn': 'Подключения' };
   var langAutoSaved = false;
 
   /** Язык из настроек бота. Не выбран (новая установка) — подбираем по языку браузера и сохраняем выбор. */
@@ -254,6 +258,7 @@
     renderSide();
     if (page === 'pult') renderPult();
     else if (page === 'stream') renderStream();
+    else if (page === 'chat') renderChat();
     else if (page === 'rewards') renderRewards();
     else if (page === 'media') renderMedia();
     else if (page === 'voice') renderVoice();
@@ -1833,6 +1838,220 @@
     statsTimer = setInterval(function () { if (page !== 'stream' && page !== 'obs') { clearInterval(statsTimer); return; } loadStats(); }, 4000);
   }
 
+  // ---------------- Общий чат (2.1.0) ----------------
+  function chatTwitchView(c) {
+    var tw = c.twitch;
+    if (!tw.enabled) return { cls: '', text: T('Выключен'), detail: T('Чат Twitch не читается') };
+    if (!tw.loggedIn) return { cls: 'bad', text: T('Нет входа'), detail: T('Требуется вход в Twitch') };
+    if (!tw.read || !tw.write) return { cls: 'warn', text: T('Не все права'), detail: T('Нажмите «Войти заново» — Twitch спросит разрешение читать и писать в чат.') };
+    return { cls: 'ok', text: T('Подключён'), detail: tw.login };
+  }
+  function chatYoutubeView(c) {
+    var yt = c.youtube;
+    if (!yt.enabled) return { cls: '', text: T('Выключен'), detail: T('Включите на вкладке «Площадки»') };
+    if (!yt.configured) return { cls: 'bad', text: T('Не настроен'), detail: T('Укажите Client ID и Client secret Google') };
+    if (yt.auth.status === 'pending') return { cls: 'warn', text: T('Ожидает подтверждения'), detail: T('Код: {0}', [yt.auth.userCode]) };
+    if (yt.auth.status !== 'ok') return { cls: 'bad', text: T('Нет входа'), detail: yt.auth.message };
+    var ch = yt.chat;
+    if (ch.phase === 'live') return { cls: 'ok', text: T('Чат подключён'), detail: ch.title || yt.auth.channel };
+    if (ch.phase === 'searching') return { cls: 'warn', text: T('Эфир не найден'), detail: ch.message };
+    if (ch.phase === 'quota' || ch.phase === 'error') return { cls: 'bad', text: ch.phase === 'quota' ? T('Лимит исчерпан') : T('Ошибка'), detail: ch.message };
+    if (ch.phase === 'idle') return { cls: '', text: T('На паузе'), detail: ch.message };
+    return { cls: '', text: T('Подключено'), detail: yt.auth.channel };
+  }
+
+  function chatRelogin() {
+    act(post('/api/auth/login')).then(function () { goTo('settings', 'twitch'); });
+  }
+
+  function renderChat() {
+    var root = clear($('page-chat'));
+    root.appendChild(pageHead(T('Чат'), T('Чат Twitch и YouTube в одной ленте. Писать можно сразу во все площадки. Этот чат видите только вы.')));
+    root.appendChild(pageTabs([['chat', T('Лента')], ['platforms', T('Площадки')], ['rules', T('Правила площадок')]], TABS.chat,
+      function (t) { TABS.chat = t; renderChat(); }));
+    if (!S.chat) { root.appendChild(h('p', { class: 'muted', text: T('Загрузка…') })); return; }
+    var t = TABS.chat;
+    if (t === 'chat') {
+      root.appendChild(h('div', { class: 'grid g-dock' },
+        h('iframe', { class: 'chat-dock-frame', src: '/chat/dock?embed=1', title: T('Общий чат') }),
+        h('div', { class: 'stack', id: 'chat-side' })));
+      renderChatSide();
+    } else if (t === 'platforms') {
+      root.appendChild(h('div', { class: 'stack', id: 'chat-platforms' }));
+      renderChatPlatforms();
+    } else {
+      root.appendChild(chatRulesCard());
+    }
+  }
+
+  function renderChatSide() {
+    var box = $('chat-side');
+    if (!box || !S.chat) return;
+    clear(box);
+    var c = S.chat;
+    var tw = chatTwitchView(c);
+    box.appendChild(statCard('Twitch', tw, c.twitch.loggedIn && (!c.twitch.read || !c.twitch.write)
+      ? [h('button', { class: 'small primary', text: T('Войти заново'), onclick: chatRelogin })] : null, { goto: ['chat', 'platforms'] }));
+    box.appendChild(statCard('YouTube', chatYoutubeView(c), null, { goto: ['chat', 'platforms'] }));
+    if (c.youtube.enabled && c.youtube.auth.status === 'ok') {
+      var u = c.youtube.chat.unitsToday || 0;
+      box.appendChild(h('p', { class: 'small muted', style: 'margin:0', text: T('Квота YouTube сегодня: {0} из {1} единиц (≈ 1 800 в час, пока идёт эфир).', [u.toLocaleString(I18N.locale()), (c.youtube.chat.quota || 10000).toLocaleString(I18N.locale())]) }));
+    }
+    var mode = c.overlay;
+    box.appendChild(h('div', { class: mode === 'all' ? 'warnbox bad' : 'infobox', style: 'margin:0' },
+      mode === 'all' ? T('Общий чат виден зрителям на экране стрима. Если вы стримите одновременно на Twitch и другие площадки, это нарушает правила Twitch.')
+        : mode === 'twitch' ? T('На экране стрима — только чат Twitch. Общий чат видите только вы.')
+          : T('Чат на экран стрима не выводится. Общий чат видите только вы.'),
+      ' ', goLink(T('Настроить →'), 'obs')));
+    box.appendChild(h('div', { class: 'small' }, goLink(T('Как добавить док чата в OBS →'), 'obs')));
+  }
+
+  function renderChatPlatforms() {
+    var box = $('chat-platforms');
+    if (!box || !S.chat) return;
+    // Пока вводят ключ — не перерисовываем.
+    if (box.contains(document.activeElement) && document.activeElement.tagName === 'INPUT' && document.activeElement.type !== 'checkbox') return;
+    clear(box);
+    var c = S.chat;
+    var s = S.settings;
+
+    // Twitch
+    var tw = chatTwitchView(c);
+    box.appendChild(h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', null, icon('pulse'), ' Twitch'), h('span', { class: 'badge ' + tw.cls, text: tw.text })),
+      settingField(T('Читать чат Twitch'), 'chatTwitch', { type: 'check', hint: T('Сообщения вашего канала в доке чата и (по желанию) на экране стрима.') }),
+      c.twitch.loggedIn && (!c.twitch.read || !c.twitch.write) ? h('div', { class: 'warnbox', style: 'margin:10px 0 0' },
+        T('Чтобы бот читал и писал в чат, Twitch должен разрешить это: нажмите «Войти заново» и подтвердите вход.'), ' ',
+        h('button', { class: 'small primary', text: T('Войти заново'), onclick: chatRelogin })) : null,
+      !c.twitch.loggedIn ? h('div', { class: 'warnbox', style: 'margin:10px 0 0' }, T('Бот не вошёл в Twitch. '), goLink(T('Войти →'), 'settings', 'twitch')) : null,
+      h('p', { class: 'small muted', style: 'margin:10px 0 0', text: T('Сообщения отправляются от вашего имени. Ссылки на YouTube и другие площадки бот в чат Twitch не отправляет — это запрещено правилами одновременной трансляции.') })));
+
+    // YouTube
+    var yv = chatYoutubeView(c);
+    var yt = c.youtube;
+    var idInp = h('input', { type: 'text', value: s.youtubeClientId || '', autocomplete: 'off', spellcheck: 'false', placeholder: '123456789012-abc….apps.googleusercontent.com' });
+    idInp.addEventListener('change', function () { saveSetting('youtubeClientId', idInp.value.trim()).then(refreshChat); });
+    var secInp = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: s.youtubeClientSecret ? T('сохранён ({0}) — вставьте новый, чтобы заменить', [s.youtubeClientSecret]) : 'GOCSPX-…' });
+    secInp.addEventListener('change', function () { if (secInp.value.trim()) saveSetting('youtubeClientSecret', secInp.value.trim()).then(function () { secInp.value = ''; refreshChat(); }); });
+    var auth = yt.auth;
+    var authBox;
+    if (auth.status === 'ok') {
+      authBox = h('div', null,
+        h('p', null, h('span', { class: 'badge ok', text: T('Подключено') }), T(' Канал: '), h('b', { text: auth.channel })),
+        h('div', { class: 'row' },
+          h('button', { class: 'danger', text: T('Выйти из YouTube'), onclick: function () { if (confirm(T('Выйти из YouTube? Чат YouTube перестанет читаться.'))) act(post('/api/youtube/logout'), T('Вы вышли из YouTube')).then(refreshChat); } })));
+    } else if (auth.status === 'pending') {
+      authBox = h('div', null,
+        h('p', { text: T('1. Откройте страницу Google (кнопка ниже). 2. Введите код. 3. Выберите аккаунт с вашим каналом и разрешите доступ.') }),
+        h('div', { class: 'code-box', text: auth.userCode }),
+        h('div', { class: 'row' },
+          h('a', { class: 'btn primary', href: auth.verificationUrl, target: '_blank', rel: 'noopener noreferrer', text: T('Открыть google.com/device') }),
+          h('button', { text: T('Отмена'), onclick: function () { act(post('/api/youtube/cancel')).then(refreshChat); } })),
+        h('p', { class: 'small muted', style: 'margin-top:8px', text: T('Ожидание подтверждения… Код действует до {0}. Если Google пишет «Приложение не проверено» — это ваше собственное приложение: нажмите «Дополнительные настройки» → «Перейти на страницу…».', [fmtTime(auth.expiresAt)]) }));
+    } else {
+      authBox = h('div', null,
+        auth.status !== 'not_configured' ? h('p', null, h('span', { class: 'badge bad', text: T('Не подключено') }), ' ', auth.message) : null,
+        h('button', { class: 'primary', text: T('Войти в YouTube'), disabled: !yt.configured, onclick: function () { act(post('/api/youtube/login')).then(refreshChat); } }));
+    }
+    box.appendChild(h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', null, icon('play'), ' YouTube'), h('span', { class: 'badge ' + yv.cls, text: yv.text })),
+      settingField(T('Читать чат YouTube'), 'chatYoutube', { type: 'check', hint: T('Бот находит ваш текущий эфир на YouTube и читает его чат. Только через официальный YouTube API — так требуют правила YouTube.') }),
+      h('div', { class: 'form-grid', style: 'margin-top:10px' },
+        h('div', { class: 'field' }, h('label', { text: T('Client ID Google') }), idInp),
+        h('div', { class: 'field' }, h('label', { text: T('Client secret Google') }),
+          h('div', { class: 'copy-field' }, secInp, s.youtubeClientSecret ? h('button', { class: 'danger', text: T('Удалить'), onclick: function () {
+            if (confirm(T('Удалить Client secret Google? Чат YouTube перестанет работать.'))) saveSetting('youtubeClientSecret', '').then(refreshChat);
+          } }) : null))),
+      howTo(T('Как получить Client ID и Client secret (один раз, около 10 минут)'), h('ol', null,
+        h('li', null, T('Откройте '), h('a', { href: 'https://console.cloud.google.com/', target: '_blank', rel: 'noopener noreferrer', text: 'console.cloud.google.com' }),
+          T(' и войдите аккаунтом Google, на котором ваш канал YouTube. Создайте проект: «Select a project» → «New project», имя любое (например, «Alert Bot»).')),
+        h('li', { text: T('Меню ☰ → «APIs & Services» → «Library» → найдите «YouTube Data API v3» → «Enable».') }),
+        h('li', { text: T('«APIs & Services» → «OAuth consent screen» → «Get started»: название приложения любое, тип «External», ваша почта — как контакт.') }),
+        h('li', null, T('«Branding»: «Application home page» — '), h('code', { text: YT_HOME }), T(', «Application privacy policy link» — '), h('code', { text: YT_PRIVACY }),
+          T(', в «Authorized domains» добавьте '), h('code', { text: 'github.com' }), T(' → «Save».')),
+        h('li', { text: T('«Audience» → «Publish app» → «Confirm» — иначе вход в YouTube будет сбрасываться каждые 7 дней. Проходить проверку Google не нужно. Если Google не даёт опубликовать — оставьте «Testing», добавьте свою почту в «Test users» и раз в неделю нажимайте «Войти в YouTube».') }),
+        h('li', { text: T('«APIs & Services» → «Credentials» → «Create credentials» → «OAuth client ID». Тип приложения — «TVs and Limited Input devices», имя любое, галочку «Use this client for an AI-powered agent» не ставьте → «Create».') }),
+        h('li', { text: T('Скопируйте «Client ID» и «Client secret» в поля выше, включите «Читать чат YouTube» и нажмите «Войти в YouTube».') }),
+        h('li', { text: T('Google покажет предупреждение «Google hasn’t verified this app» — это ваше собственное приложение: «Advanced» → «Go to … (unsafe)» → «Continue».') }))),
+      h('div', { style: 'margin-top:12px' }, authBox),
+      auth.status === 'ok' && yt.enabled && yt.chat.phase !== 'live' && yt.chat.message ? h('p', { class: 'small muted', style: 'margin:8px 0 0', text: yt.chat.message }) : null,
+      h('p', { class: 'small muted', style: 'margin:12px 0 0', text: T('Квота YouTube API — 10 000 единиц в сутки бесплатно: чтение чата раз в 10 секунд ≈ 1 800 единиц в час (хватает примерно на 5 часов эфира), сообщение — 20 единиц. Бот ищет эфир и читает чат, только пока открыт док чата, экран чата или эта страница.') }),
+      h('p', { class: 'small muted', style: 'margin:6px 0 0' }, T('Подключая YouTube, вы соглашаетесь с '),
+        h('a', { href: 'https://www.youtube.com/t/terms', target: '_blank', rel: 'noopener noreferrer', text: T('Условиями использования YouTube') }), T(' и '),
+        h('a', { href: 'https://policies.google.com/privacy', target: '_blank', rel: 'noopener noreferrer', text: T('Политикой конфиденциальности Google') }),
+        T('. Сообщения чата хранятся только в памяти бота. Отозвать доступ: '),
+        h('a', { href: 'https://myaccount.google.com/permissions', target: '_blank', rel: 'noopener noreferrer', text: 'myaccount.google.com/permissions' }), '.')));
+  }
+
+  function chatRulesCard() {
+    return h('div', { class: 'grid cols-2' },
+      h('div', { class: 'card' }, h('h2', { text: T('Twitch: одновременная трансляция') }),
+        h('ul', { class: 'small' },
+          h('li', { text: T('Общий чат в доке и на этой странице — можно: его видите только вы.') }),
+          h('li', { text: T('Пока вы стримите одновременно на Twitch и другие площадки, нельзя показывать зрителям Twitch чат или активность других площадок: общий чат на экране, пересылку сообщений между чатами. Сначала Twitch присылает предупреждение.') }),
+          h('li', { text: T('Нельзя в эфире и в чате Twitch звать зрителей смотреть стрим в другом месте. Ссылки в описании канала — можно. Бот не отправит в чат Twitch сообщение со ссылкой на другую площадку.') }),
+          h('li', { text: T('Качество трансляции на Twitch не должно быть хуже, чем на других площадках.') })),
+        h('p', { class: 'small' }, h('a', { href: 'https://help.twitch.tv/s/article/simulcasting-guidelines', target: '_blank', rel: 'noopener noreferrer', text: T('Правила Twitch об одновременной трансляции') }))),
+      h('div', { class: 'card' }, h('h2', { text: 'YouTube' }),
+        h('ul', { class: 'small' },
+          h('li', { text: T('Бот читает и пишет в чат YouTube только через официальный YouTube Data API — читать сайт YouTube программами правила запрещают.') }),
+          h('li', { text: T('Сообщения чата хранятся только в памяти бота (последние 200) и исчезают, когда бот закрыт.') }),
+          h('li', { text: T('Ограничений на общий чат на экране у YouTube нет — ограничение только у Twitch.') })),
+        h('p', { class: 'small' },
+          h('a', { href: 'https://www.youtube.com/t/terms', target: '_blank', rel: 'noopener noreferrer', text: T('Условия использования YouTube') }), ' · ',
+          h('a', { href: 'https://policies.google.com/privacy', target: '_blank', rel: 'noopener noreferrer', text: T('Политика конфиденциальности Google') }))));
+  }
+
+  function refreshChat() {
+    return api('GET', '/api/chat').then(function (r) { S.chat = r.chat; if (page === 'chat') renderChatParts(); }, function () { /* нет связи */ });
+  }
+  function renderChatParts() { renderChatSide(); renderChatPlatforms(); }
+
+  /** Карточки «Док чата» и «Чат на экране» для страницы OBS. */
+  function chatObsCards(su) {
+    var cur = S.settings.chatOverlay || 'off';
+    var modeSel = h('select', null, [['off', T('Выключен')], ['twitch', T('Только Twitch')], ['all', T('Все площадки (риск — на вас)')]].map(function (o) {
+      return h('option', { value: o[0], text: o[1], selected: cur === o[0] });
+    }));
+    modeSel.addEventListener('change', function () {
+      var v = modeSel.value;
+      if (v === 'all' && !confirm(T('Показать общий чат (Twitch + YouTube) зрителям на экране стрима?\n\nЕсли вы стримите одновременно на Twitch и другие площадки, это нарушает правила Twitch: сначала придёт предупреждение, затем возможны санкции. Ответственность — на вас.'))) { modeSel.value = cur; return; }
+      saveSetting('chatOverlay', v).then(renderObs);
+    });
+    return [
+      srcCard('dock', T('Док чата'), T('по желанию'), 'st-chatdock', h('span', null, T('Чат Twitch и YouTube в одном окне OBS и поле для сообщения во все площадки. Площадки — в разделе '), goLink(T('«Чат» → «Площадки»'), 'chat', 'platforms'), '.'), [
+        su.chatDockLoader ? copyField(fileUrl(su.chatDockLoader), T('Адрес скопирован')) : copyField(su.chatDockUrl, T('Адрес скопирован')),
+        howTo(T('Как добавить'), h('div', null,
+          h('ol', null,
+            h('li', { text: T('В OBS откройте меню «Док-панели» → «Пользовательские док-панели браузера…».') }),
+            h('li', { text: T('В пустой строке: имя — «Чат», адрес — скопируйте сюда:') }),
+            h('li', { text: T('Нажмите «Применить» и перетащите окно к краю OBS.') })),
+          h('p', { class: 'small' }, h('b', { text: T('Streamlabs Desktop:') + ' ' }),
+            T('слева «Editor» → «Layout Editor» → перетащите элемент «Website» в свободное место, вставьте адрес ниже и нажмите «Save Changes».')),
+          h('div', { class: 'field', style: 'margin:0' }, h('label', { text: T('Если адрес файла не открывается — используйте этот (тогда запускайте бота раньше OBS):') }),
+            copyField(su.chatDockUrl, T('Адрес скопирован'), h('a', { class: 'btn', href: '/chat/dock', target: '_blank', text: T('Открыть') }))))),
+      ]),
+      srcCard('list', T('Чат на экране'), T('по желанию'), 'st-chatoverlay', T('Сообщения чата поверх стрима для зрителей: значок площадки, ник, текст, смайлики Twitch. Команды «!…» и известные боты не показываются.'), [
+        h('div', { class: 'form-grid' },
+          h('div', { class: 'field' }, h('label', { text: T('Что показывать') }), modeSel),
+          settingField(T('Стиль'), 'chatOverlayStyle', { type: 'select', options: [['dark', T('Тёмный')], ['light', T('Светлый')], ['clear', T('Без фона')]] }),
+          settingField(T('Размер, %'), 'chatOverlayScale', { type: 'number', min: 50, max: 300 }),
+          settingField(T('Исчезать через, с'), 'chatOverlayHideSec', { type: 'number', min: 0, max: 3600, hint: T('0 — не исчезать') })),
+        cur === 'all' ? h('div', { class: 'warnbox bad', style: 'margin:0' }, T('Общий чат виден зрителям. При одновременной трансляции на Twitch и другие площадки это нарушает правила Twitch («Чат» → «Правила площадок»).'))
+          : cur === 'twitch' ? h('div', { class: 'infobox', style: 'margin:0' }, T('На экране — только чат Twitch: так можно и при одновременной трансляции.'))
+            : h('div', { class: 'infobox', style: 'margin:0' }, T('Сейчас выключено: источник можно добавить заранее, на экране ничего не появится.')),
+        h('div', { class: 'chat-overlay-preview' }, h('iframe', { src: '/chat/overlay?preview=1', title: T('Предпросмотр чата на экране') })),
+        su.chatOverlayLoader ? copyField(su.chatOverlayLoader, T('Путь скопирован')) : copyField(su.chatOverlayUrl, T('Адрес скопирован')),
+        howTo(T('Как добавить'), h('div', null,
+          h('ol', null,
+            h('li', { text: T('В OBS в нужной сцене: «+» в «Источниках» → «Браузер». Название: «Чат».') }),
+            h('li', { text: T('Поставьте галочку «Локальный файл» и выберите файл (путь можно вставить в строку «Имя файла»):') }),
+            h('li', { text: T('Ширина 500, высота 600. Нажмите «ОК» и перетащите источник куда удобно.') })),
+          su.chatOverlayLoader ? h('div', { class: 'field', style: 'margin:0' }, h('label', { text: T('Или адрес (URL) — тогда запускайте бота раньше OBS:') }), copyField(su.chatOverlayUrl, T('Адрес скопирован'))) : null)),
+      ]),
+    ];
+  }
+
   // ---------------- OBS / Streamlabs (2.0.0: все источники на одной странице) ----------------
   function srcCard(ic, title, req, stateId, desc, body) {
     return h('div', { class: 'src' }, h('div', { class: 'src-ic' }, icon(ic)),
@@ -1951,7 +2170,10 @@
           h('li', { text: T('Ширина 600, высота 400. Нажмите «ОК» и перетащите источник куда удобно. Счётчики без галочки «на экране» видны только в доке.') }))),
       ]));
 
-    // 5. Подключение к OBS (WebSocket)
+    // 5–6. Общий чат: док и экран (2.1.0)
+    chatObsCards(su).forEach(function (c) { root.appendChild(c); });
+
+    // 7. Подключение к OBS (WebSocket)
     root.appendChild(srcCard('layers', T('Подключение к OBS (WebSocket)'), isSl ? T('только OBS Studio') : T('для битрейта, кадров и точного времени'), 'st-ws',
       T('Битрейт, разрешение, потери кадров и точное время эфира бот берёт прямо из OBS — через встроенный в OBS сервер WebSocket. Бот только читает данные и ничего в OBS не меняет.'),
       isSl ? [h('p', { class: 'hint', style: 'margin:0', text: obsStateView().detail })] : [
@@ -1989,7 +2211,7 @@
     set('st-alerts', { cls: ov.cls, text: ov.text, detail: ov.detail });
     var src = ST.setup.sources || {};
     var appLabel = function (a) { return a === 'streamlabs' ? 'Streamlabs' : a === 'obs' ? 'OBS' : T('браузер'); };
-    [['st-dock', 'dock'], ['st-overlay', 'overlay'], ['st-counter', 'counter']].forEach(function (x) {
+    [['st-dock', 'dock'], ['st-overlay', 'overlay'], ['st-counter', 'counter'], ['st-chatdock', 'chatDock'], ['st-chatoverlay', 'chatOverlay']].forEach(function (x) {
       var v = src[x[1]];
       set(x[0], v && v.count ? { cls: 'ok', text: T('На связи · {0}', [appLabel(v.app)]) } : { cls: '', text: T('Не открыт') });
     });

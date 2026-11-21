@@ -20,7 +20,10 @@ import { Updater } from './update.ts';
 import { writeLoader } from './overlay-loader.ts';
 import type { Transport } from './net/safe-download.ts';
 import { type Lang, effectiveLang, localize, tr } from './i18n.ts';
-import { StreamStats, STATS_SCOPES, STATS_EVENTS, STATS_EVENT_TYPES, SCOPE_MARKERS, SCOPE_SHOUTOUTS, type StreamSummary } from './stats.ts';
+import { StreamStats, STATS_SCOPES, STATS_EVENTS, STATS_EVENT_TYPES, SCOPE_MARKERS, SCOPE_SHOUTOUTS, KNOWN_BOTS, type StreamSummary } from './stats.ts';
+import { ChatBuffer, CHAT_SCOPES, CHAT_EVENTS, CHAT_EVENT_TYPES, SCOPE_CHAT_READ, SCOPE_CHAT_WRITE, applyTwitchChatEvent, hasOtherPlatformLink, onScreen, type ChatMessage, type ChatPlatform } from './chat.ts';
+import { YouTubeAuth, YouTubeChat, quotaDay } from './youtube.ts';
+import type { ChatKind } from './server/hub.ts';
 import { TtsEngine, wavDurationMs, ttsPrepare, chooseVoice, type RunFn } from './tts.ts';
 import { PiperInstaller } from './piper.ts';
 import type { PlayItem } from './queue.ts';
@@ -67,6 +70,11 @@ export interface AppOptions {
   piperRun?: RunFn;
   /** Адрес Telegram Bot API (тесты: мок-сервер). */
   telegramBase?: string;
+  /** Google OAuth и YouTube Data API (тесты: мок-сервер), интервалы опроса чата YouTube. */
+  googleOauthBase?: string;
+  youtubeApiBase?: string;
+  youtubeSearchMs?: number;
+  youtubePollMs?: number;
 }
 
 /**
@@ -91,8 +99,12 @@ export class App extends EventEmitter {
   readonly stats: StreamStats;
   readonly counters: Counters;
   readonly telegram: Telegram;
+  /** 2.1.0: общий чат (в памяти), вход в YouTube и опрос чата YouTube. */
+  readonly chat: ChatBuffer;
+  readonly youtubeAuth: YouTubeAuth;
+  readonly youtube: YouTubeChat;
   /** Файлы-загрузчики дока и overlay статистики (пусто, если записать не удалось). */
-  statsLoaders: StatsLoaders = { dock: '', overlay: '', counter: '' };
+  statsLoaders: StatsLoaders = { dock: '', overlay: '', counter: '', chatDock: '', chatOverlay: '' };
   readonly startedAt = Date.now();
   port: number;
   private cleanupTimer: NodeJS.Timeout | null = null;
@@ -115,7 +127,7 @@ export class App extends EventEmitter {
       store: opts.store, log: opts.logger.child('auth'), fetchFn: opts.fetchFn, idBase: opts.idBase,
       getClientId: () => this.db.getSettings().clientId,
       wantManage: () => this.db.getSettings().allowManageRewards,
-      optionalScopes: () => STATS_SCOPES,
+      optionalScopes: () => [...STATS_SCOPES, ...CHAT_SCOPES],
     });
     this.helix = new HelixClient(this.auth, opts.logger.child('helix'), { fetchFn: opts.fetchFn, base: opts.helixBase });
     this.media = new MediaLibrary(this.db, opts.paths.mediaDir);
@@ -175,6 +187,27 @@ export class App extends EventEmitter {
 
     this.counters = new Counters({ load: () => this.db.getMeta('counters'), save: (json) => this.db.setMeta('counters', json) });
     this.telegram = new Telegram({ fetchFn: opts.fetchFn, base: opts.telegramBase });
+
+    this.chat = new ChatBuffer();
+    const prot = () => this.opts.protector ?? new TestProtector();
+    this.youtubeAuth = new YouTubeAuth({
+      log: opts.logger.child('youtube'), fetchFn: opts.fetchFn, oauthBase: opts.googleOauthBase, apiBase: opts.youtubeApiBase,
+      getClient: () => { const s = this.db.getSettings(); return { id: s.youtubeClientId, secret: s.youtubeClientSecret }; },
+      // Вход в YouTube — в базе, зашифрован так же, как ключи API (DPAPI).
+      loadTokens: async () => { const raw = this.db.getMeta('youtube_tokens'); return raw ? prot().unprotect(raw.slice(ENC_PREFIX.length)) : null; },
+      saveTokens: async (json) => { this.db.setMeta('youtube_tokens', json ? ENC_PREFIX + await prot().protect(json) : ''); },
+      spend: (n) => { this.spendYoutube(n); },
+    });
+    this.youtube = new YouTubeChat({
+      auth: this.youtubeAuth, log: opts.logger.child('youtube'),
+      enabled: () => this.db.getSettings().chatYoutube,
+      wanted: () => this.hub.chatClientCount > 0,
+      onMessage: (m) => { this.chat.add(m); },
+      onDelete: (id) => this.chat.remove('youtube', [id]),
+      onBan: (cid) => this.chat.removeUser('youtube', cid),
+      units: { load: () => this.youtubeUnits(), add: (n) => this.spendYoutube(n) },
+      searchMs: opts.youtubeSearchMs, minPollMs: opts.youtubePollMs,
+    });
 
     this.eventsub = new EventSubClient({
       log: opts.logger.child('eventsub'), url: opts.eventsubUrl, keepaliveSeconds: opts.eventsubKeepaliveSec ?? 30, backoff: opts.eventsubBackoff,
@@ -428,6 +461,87 @@ ${summaryText(last, this.lang)}` : head);
     };
   }
 
+  // ---------------- Общий чат (2.1.0) ----------------
+
+  /** Расход квоты YouTube API за сегодняшние «тихоокеанские» сутки. */
+  youtubeUnits(): number {
+    try { const j = JSON.parse(this.db.getMeta('youtube_quota') ?? '') as { day: string; units: number }; return j.day === quotaDay() ? Number(j.units) || 0 : 0; } catch { return 0; }
+  }
+  private spendYoutube(n: number): number {
+    const units = this.youtubeUnits() + n;
+    this.db.setMeta('youtube_quota', JSON.stringify({ day: quotaDay(), units }));
+    return units;
+  }
+
+  /** Состояние площадок общего чата — для панели и дока. */
+  chatStatus() {
+    const s = this.db.getSettings();
+    const ok = this.auth.state.status === 'ok';
+    return {
+      twitch: { enabled: s.chatTwitch, loggedIn: ok, login: this.auth.user?.login ?? '', read: ok && this.auth.hasScope(SCOPE_CHAT_READ), write: ok && this.auth.hasScope(SCOPE_CHAT_WRITE) },
+      youtube: { enabled: s.chatYoutube, configured: !!(s.youtubeClientId && s.youtubeClientSecret), auth: this.youtubeAuth.state, chat: this.youtube.state },
+      overlay: s.chatOverlay,
+    };
+  }
+
+  private chatView() {
+    const s = this.db.getSettings();
+    return { mode: s.chatOverlay, style: s.chatOverlayStyle, scale: s.chatOverlayScale, hideSec: s.chatOverlayHideSec };
+  }
+
+  /** Первое сообщение странице чата: лента (экрану — только то, что можно показать зрителям), оформление, состояние. */
+  chatInit(kind: ChatKind, _preview = false): Record<string, unknown> {
+    const view = this.chatView();
+    const all = this.chat.list();
+    return {
+      type: 'chat-init', version: APP_VERSION, lang: this.lang, theme: this.db.getSettings().panelTheme, view,
+      status: localize(this.chatStatus(), this.lang),
+      messages: kind === 'dock' ? all : all.filter((m) => onScreen(m, view.mode, KNOWN_BOTS)),
+    };
+  }
+
+  /** Оформление или язык изменились — страницы чата получают всё заново. */
+  refreshChatPages(): void {
+    this.hub.broadcastChat((kind, preview) => this.chatInit(kind, preview));
+  }
+
+  pushChatStatus(): void {
+    const st = this.chatStatus();
+    this.hub.broadcastChat(() => ({ type: 'chat-status', status: localize(st, this.lang) }));
+    this.hub.broadcastPanel({ type: 'chat', chat: st });
+  }
+
+  /**
+   * Сообщение стримера во все выбранные площадки. В Twitch не уходят ссылки на другие площадки:
+   * правила Twitch для одновременной трансляции запрещают направлять зрителей смотреть в другом месте.
+   */
+  async sendChat(text: string, to: { twitch: boolean; youtube: boolean }): Promise<{ results: Array<{ platform: ChatPlatform; ok: boolean; error?: string }> }> {
+    const t = String(text ?? '').replace(/[\r\n]+/g, ' ').trim();
+    if (!t) throw new Error('Пустое сообщение');
+    if ([...t].length > 500) throw new Error('Сообщение длиннее 500 символов');
+    if (!to.twitch && !to.youtube) throw new Error('Выберите, куда отправить сообщение');
+    const results: Array<{ platform: ChatPlatform; ok: boolean; error?: string }> = [];
+    if (to.twitch) {
+      try {
+        if (hasOtherPlatformLink(t)) throw new Error('В Twitch не отправлено: ссылки на другие площадки в чате Twitch запрещены правилами одновременной трансляции');
+        const user = this.auth.user;
+        if (this.auth.state.status !== 'ok' || !user?.id) throw new Error('Не выполнен вход в Twitch');
+        if (!this.auth.hasScope(SCOPE_CHAT_WRITE)) throw new Error('Нет права писать в чат Twitch — войдите в Twitch заново');
+        const r = await this.helix.sendChatMessage(user.id, t);
+        if (!r.is_sent) throw new Error(`Twitch не принял сообщение: ${r.drop_reason?.message || r.drop_reason?.code || 'причина не указана'}`);
+        results.push({ platform: 'twitch', ok: true });
+      } catch (e) { results.push({ platform: 'twitch', ok: false, error: (e as Error).message }); }
+    }
+    if (to.youtube) {
+      try {
+        if (!this.db.getSettings().chatYoutube || this.youtubeAuth.state.status !== 'ok') throw new Error('Чат YouTube не подключён');
+        await this.youtube.send(t);
+        results.push({ platform: 'youtube', ok: true });
+      } catch (e) { results.push({ platform: 'youtube', ok: false, error: (e as Error).message }); }
+    }
+    return { results };
+  }
+
   /** Язык панели и служебных сообщений (из настроек; не выбран — русский). */
   get lang(): Lang { return effectiveLang(this.db.getSettings().language); }
 
@@ -455,6 +569,19 @@ ${summaryText(last, this.lang)}` : head);
       this.hub.broadcastPanel({ type: 'invalidate', what: 'media' });
     };
 
+    this.hub.getChatInit = (kind, preview) => this.chatInit(kind, preview);
+    this.hub.onChatClients = () => { this.youtube.kick(); this.pushChatStatus(); };
+    this.chat.on('add', (m: ChatMessage) => {
+      const mode = this.db.getSettings().chatOverlay;
+      this.hub.broadcastChat((kind) => (kind === 'dock' || onScreen(m, mode, KNOWN_BOTS) ? { type: 'chat-msg', msg: m } : null));
+    });
+    this.chat.on('remove', (platform: ChatPlatform, ids: string[]) => this.hub.broadcastChat(() => ({ type: 'chat-del', platform, ids })));
+    this.chat.on('clear', (platform: ChatPlatform | null) => this.hub.broadcastChat(() => ({ type: 'chat-clear', platform })));
+    this.youtubeAuth.on('state', () => this.pushChatStatus());
+    this.youtubeAuth.on('logged_in', () => { this.youtube.reset(); this.youtube.kick(); this.journal('info', 'chat', `Чат YouTube: вход выполнен (${this.youtubeAuth.state.status === 'ok' ? this.youtubeAuth.state.channel : ''})`); });
+    this.youtubeAuth.on('logged_out', () => { this.youtube.reset(); this.youtube.kick(); });
+    this.youtube.on('state', () => this.pushChatStatus());
+
     this.hub.getStatsPayload = () => this.statsPayload();
     this.hub.onStatsClients = (n) => this.stats.setClients(n);
     this.stats.on('update', () => this.hub.broadcastStats(this.statsPayload()));
@@ -468,7 +595,7 @@ ${summaryText(last, this.lang)}` : head);
     });
     this.router.on('redemption', () => this.hub.broadcastPanel({ type: 'invalidate', what: 'redemptions' }));
 
-    this.auth.on('state', () => { this.pushStatus(); this.stats.authChanged(); });
+    this.auth.on('state', () => { this.pushStatus(); this.stats.authChanged(); this.pushChatStatus(); });
     this.auth.on('logged_in', () => {
       this.syncRewards().then(() => this.queueRewardsLive(null)).catch((e) => this.log.warn('Синхронизация наград не удалась', e));
       this.eventsub.restart();
@@ -492,6 +619,10 @@ ${summaryText(last, this.lang)}` : head);
         }, this.opts.shoutoutDelayMs ?? 5000).unref();
       }
       if (STATS_EVENT_TYPES.has(st)) { this.stats.handleNotification(msg); return; }
+      if (CHAT_EVENT_TYPES.has(st)) {
+        if (this.db.getSettings().chatTwitch || st !== 'channel.chat.message') applyTwitchChatEvent(this.chat, st, (msg.payload.event ?? {}) as Record<string, unknown>);
+        return;
+      }
       if (msg.metadata?.subscription_type === 'channel.channel_points_custom_reward_redemption.add') {
         const ev = (msg.payload.event ?? {}) as { id?: string; user_name?: string; user_login?: string; reward?: { title?: string } };
         // Повторная доставка того же погашения в ленту не попадает.
@@ -539,7 +670,7 @@ ${summaryText(last, this.lang)}` : head);
   }
 
   private async subscribeStats(sessionId: string, uid: string): Promise<void> {
-    for (const e of STATS_EVENTS) {
+    for (const e of [...STATS_EVENTS, ...CHAT_EVENTS]) {
       if (e.scope && !this.auth.hasScope(e.scope)) continue;
       try { await this.helix.createEventSubSubscription(e.type, e.version, e.condition(uid), sessionId); } catch (err) {
         if (!(err instanceof HelixError && err.status === 409)) this.log.info(`Статистика: подписка ${e.type} не создана: ${(err as Error).message}`);
@@ -550,7 +681,7 @@ ${summaryText(last, this.lang)}` : head);
   private async cleanupSubscriptions(currentSession: string): Promise<void> {
     const subs = await this.helix.getEventSubSubscriptions();
     for (const s of subs) {
-      if (s.transport.method === 'websocket' && (s.type === REDEMPTION_TYPE || STATS_EVENT_TYPES.has(s.type)) && s.transport.session_id !== currentSession && s.status !== 'enabled') {
+      if (s.transport.method === 'websocket' && (s.type === REDEMPTION_TYPE || STATS_EVENT_TYPES.has(s.type) || CHAT_EVENT_TYPES.has(s.type)) && s.transport.session_id !== currentSession && s.status !== 'enabled') {
         await this.helix.deleteEventSubSubscription(s.id).catch(() => {});
       }
     }
@@ -570,6 +701,7 @@ ${summaryText(last, this.lang)}` : head);
           this.log.warn(`Ключ ${k} не расшифровывается`, e);
           if (k === 'obsWsPassword') this.journal('warn', 'settings', 'Не удалось расшифровать пароль OBS WebSocket (например, база перенесена с другого компьютера) — введите его заново в «OBS / Streamlabs» → «Подключение к OBS».');
           else if (k === 'telegramToken') this.journal('warn', 'settings', 'Не удалось расшифровать токен бота Telegram (например, база перенесена с другого компьютера) — вставьте его заново в «Стрим» → «Telegram».');
+          else if (k === 'youtubeClientSecret') this.journal('warn', 'settings', 'Не удалось расшифровать Client secret Google (например, база перенесена с другого компьютера) — вставьте его заново в «Чат» → «Площадки».');
           else this.journal('warn', 'settings', `Не удалось расшифровать ключ ${k === 'klipyApiKey' ? 'Klipy' : 'Freesound'} (например, база перенесена с другого компьютера) — вставьте его заново в «Настройки» → «Ключи сервисов».`);
         }
       } else {
@@ -591,6 +723,8 @@ ${summaryText(last, this.lang)}` : head);
     await this.loadSecrets();
     this.refreshLoader();
     await this.auth.init();
+    await this.youtubeAuth.init();
+    this.youtube.kick();
     if (this.auth.state.status === 'ok') {
       this.initialSync = this.syncRewards().catch((e) => this.log.warn('Синхронизация наград при старте не удалась', e));
       this.eventsub.start();
@@ -745,6 +879,8 @@ ${summaryText(last, this.lang)}` : head);
     if (this.cleanupTimer) clearInterval(this.cleanupTimer);
     this.updater.stop();
     this.stats.stop();
+    this.youtube.stop();
+    this.youtubeAuth.cancelLogin();
     this.auth.dispose();
     await this.eventsub.stop();
     const left = this.queue.dispose();

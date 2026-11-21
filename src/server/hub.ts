@@ -9,6 +9,9 @@ import { PROBE_ORIGINS } from '../overlay-loader.ts';
 
 const STATS_KINDS = ['dock', 'overlay', 'counter'] as const;
 export type StatsKind = typeof STATS_KINDS[number];
+/** 2.1.0: страницы общего чата — док стримера и экран стрима. */
+export type ChatKind = 'dock' | 'overlay';
+interface ChatClientMeta { kind: ChatKind; preview: boolean; app: StreamApp | null }
 
 /** app — программа для стрима (OBS Studio / Streamlabs Desktop); null — обычный браузер (предпросмотр). */
 interface OverlayClient { id: string; ws: WebSocket; app: StreamApp | null; viaFile: boolean; connectedAt: number; alive: boolean; ua: string }
@@ -41,6 +44,8 @@ export class Hub implements OverlayTransport {
   private panelWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   private statsWss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 });
   private statsClients = new Set<WebSocket>();
+  private chatWss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 });
+  private chatClients = new Map<WebSocket, ChatClientMeta>();
   /** 2.0.0: что за страница статистики подключена (док, overlay, счётчики) и из какой программы — для меток в панели. */
   private statsMeta = new WeakMap<WebSocket, { kind: StatsKind | null; preview: boolean; app: StreamApp | null }>();
   private overlays = new Map<string, OverlayClient>();
@@ -61,6 +66,9 @@ export class Hub implements OverlayTransport {
   /** Статистика стрима: снимок для нового экрана и число открытых экранов (док, overlay, страница панели). */
   getStatsPayload: () => unknown = () => ({ type: 'stats' });
   onStatsClients: (count: number) => void = () => {};
+  /** Общий чат: первое сообщение странице (лента, оформление) и смена числа открытых страниц чата. */
+  getChatInit: (kind: ChatKind, preview: boolean) => unknown = () => ({ type: 'chat-init' });
+  onChatClients: (count: number) => void = () => {};
 
   constructor(log: ScopedLogger, getView: () => OverlayView, allowedOrigins: () => string[]) {
     this.log = log;
@@ -69,6 +77,7 @@ export class Hub implements OverlayTransport {
     this.overlayWss.on('connection', (ws, req) => this.onOverlay(ws, req));
     this.panelWss.on('connection', (ws) => this.onPanel(ws));
     this.statsWss.on('connection', (ws, req: IncomingMessage) => this.onStats(ws, req));
+    this.chatWss.on('connection', (ws, req: IncomingMessage) => this.onChat(ws, req));
     // Проверка «бот запущен?» для файла-загрузчика: ответ и сразу закрытие, никаких данных бота.
     this.probeWss.on('connection', (ws) => { ws.on('error', () => {}); ws.send(JSON.stringify({ type: 'ready', app: 'twitch-alert-bot' }), () => ws.close(1000)); });
     this.heartbeat = setInterval(() => this.beat(), 15_000);
@@ -88,6 +97,7 @@ export class Hub implements OverlayTransport {
     else if (url.pathname === '/ws/probe') this.probeWss.handleUpgrade(req, socket, head, (ws) => this.probeWss.emit('connection', ws, req));
     else if (url.pathname === '/ws/panel') this.panelWss.handleUpgrade(req, socket, head, (ws) => this.panelWss.emit('connection', ws, req));
     else if (url.pathname === '/ws/stats') this.statsWss.handleUpgrade(req, socket, head, (ws) => this.statsWss.emit('connection', ws, req));
+    else if (url.pathname === '/ws/chat') this.chatWss.handleUpgrade(req, socket, head, (ws) => this.chatWss.emit('connection', ws, req));
     else { socket.write('HTTP/1.1 404 Not Found\r\n\r\n'); socket.destroy(); }
   }
 
@@ -155,6 +165,42 @@ export class Hub implements OverlayTransport {
 
   get statsClientCount(): number { return this.statsClients.size; }
 
+  /** Док и экран общего чата: только получают сообщения (отправка из дока — через HTTP API). */
+  private onChat(ws: WebSocket, req?: IncomingMessage): void {
+    const q = new URL(req?.url ?? '/', 'http://x').searchParams;
+    const meta: ChatClientMeta = { kind: q.get('kind') === 'overlay' ? 'overlay' : 'dock', preview: q.get('preview') === '1', app: detectStreamAppFromUA(String(req?.headers['user-agent'] ?? '')) };
+    this.chatClients.set(ws, meta);
+    ws.on('close', () => { this.chatClients.delete(ws); this.onChatClients(this.chatClients.size); });
+    ws.on('error', () => {});
+    this.send(ws, this.getChatInit(meta.kind, meta.preview));
+    this.onChatClients(this.chatClients.size);
+  }
+
+  get chatClientCount(): number { return this.chatClients.size; }
+
+  /** Сообщение страницам чата; build возвращает null — этой странице не отправлять (например, экран стрима). */
+  broadcastChat(build: (kind: ChatKind, preview: boolean) => unknown | null): void {
+    const cache = new Map<string, string | null>();
+    for (const [ws, m] of this.chatClients) {
+      const key = m.kind + (m.preview ? ':p' : '');
+      if (!cache.has(key)) { const out = build(m.kind, m.preview); cache.set(key, out === null ? null : JSON.stringify(out)); }
+      const text = cache.get(key);
+      if (text && ws.readyState === WebSocket.OPEN) { try { ws.send(text); } catch { /* */ } }
+    }
+  }
+
+  /** Страницы чата, открытые вне панели (для меток «на связи» на странице OBS). */
+  chatSources(): { chatDock: { count: number; app: StreamApp | null }; chatOverlay: { count: number; app: StreamApp | null } } {
+    const out = { chatDock: { count: 0, app: null as StreamApp | null }, chatOverlay: { count: 0, app: null as StreamApp | null } };
+    for (const m of this.chatClients.values()) {
+      if (m.preview) continue;
+      const o = m.kind === 'dock' ? out.chatDock : out.chatOverlay;
+      o.count++;
+      o.app ??= m.app;
+    }
+    return out;
+  }
+
   /** Сколько страниц каждого вида открыто вне панели (предпросмотры панели не считаются) и в какой программе. */
   statsSources(): Record<StatsKind, { count: number; app: StreamApp | null }> {
     const out = { dock: { count: 0, app: null }, overlay: { count: 0, app: null }, counter: { count: 0, app: null } } as Record<StatsKind, { count: number; app: StreamApp | null }>;
@@ -182,6 +228,7 @@ export class Hub implements OverlayTransport {
     }
     for (const p of this.panels) { try { p.ping(); } catch { /* */ } }
     for (const c of this.statsClients) { try { c.ping(); } catch { /* */ } }
+    for (const c of this.chatClients.keys()) { try { c.ping(); } catch { /* */ } }
   }
 
   private send(ws: WebSocket, msg: unknown): void {
@@ -238,6 +285,7 @@ export class Hub implements OverlayTransport {
     for (const c of this.overlays.values()) { try { c.ws.close(1001, 'shutdown'); } catch { /* */ } }
     for (const p of this.panels) { try { p.close(1001, 'shutdown'); } catch { /* */ } }
     for (const c of this.statsClients) { try { c.close(1001, 'shutdown'); } catch { /* */ } }
-    await Promise.all([this.overlayWss, this.panelWss, this.probeWss, this.statsWss].map((w) => new Promise((r) => w.close(() => r(null)))));
+    for (const c of this.chatClients.keys()) { try { c.close(1001, 'shutdown'); } catch { /* */ } }
+    await Promise.all([this.overlayWss, this.panelWss, this.probeWss, this.statsWss, this.chatWss].map((w) => new Promise((r) => w.close(() => r(null)))));
   }
 }

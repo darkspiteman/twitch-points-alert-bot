@@ -175,6 +175,13 @@ export class HelixClient {
     await this.request<void>('POST', '/chat/shoutouts', { from_broadcaster_id: fromId, to_broadcaster_id: toId, moderator_id: fromId }, undefined, 3);
   }
 
+  /** Сообщение в чат канала от имени стримера (право user:write:chat). */
+  async sendChatMessage(broadcasterId: string, message: string): Promise<{ message_id: string; is_sent: boolean; drop_reason: { code: string; message: string } | null }> {
+    const r = await this.request<{ data: Array<{ message_id: string; is_sent: boolean; drop_reason: { code: string; message: string } | null }> }>('POST', '/chat/messages', undefined,
+      { broadcaster_id: broadcasterId, sender_id: broadcasterId, message: message.slice(0, 500) });
+    return r.data[0];
+  }
+
   async getChatters(broadcasterId: string, moderatorId: string, maxPages = 3): Promise<{ total: number; users: Array<{ login: string; name: string }> }> {
     const users: Array<{ login: string; name: string }> = [];
     let total = 0;

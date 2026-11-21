@@ -150,9 +150,20 @@ export interface Settings {
   rewardsOnlyLive: boolean;
   /** 1.7.0: шаутаут рейдеру автоматически. */
   autoShoutout: boolean;
+  /** 2.1.0: общий чат — Twitch и YouTube (официальный API: свой клиент Google, секрет в базе — зашифрован). */
+  chatTwitch: boolean;
+  chatYoutube: boolean;
+  youtubeClientId: string;
+  youtubeClientSecret: string;
+  /** Чат на экране стрима: выключен, только Twitch или все площадки (риск по правилам Twitch — на стримере). */
+  chatOverlay: 'off' | 'twitch' | 'all';
+  chatOverlayStyle: 'dark' | 'light' | 'clear';
+  chatOverlayScale: number;
+  /** Через сколько секунд сообщение исчезает с экрана (0 — не исчезает). */
+  chatOverlayHideSec: number;
 }
 
-export const SECRET_SETTINGS = ['klipyApiKey', 'freesoundApiKey', 'obsWsPassword', 'telegramToken'] as const;
+export const SECRET_SETTINGS = ['klipyApiKey', 'freesoundApiKey', 'obsWsPassword', 'telegramToken', 'youtubeClientSecret'] as const;
 /** Признак зашифрованного ключа в базе: «enc:<DPAPI в base64>». */
 export const ENC_PREFIX = 'enc:';
 
@@ -229,6 +240,14 @@ export function defaultSettings(): Settings {
     counterScale: 100,
     rewardsOnlyLive: false,
     autoShoutout: false,
+    chatTwitch: true,
+    chatYoutube: false,
+    youtubeClientId: '',
+    youtubeClientSecret: '',
+    chatOverlay: 'off',
+    chatOverlayStyle: 'dark',
+    chatOverlayScale: 100,
+    chatOverlayHideSec: 30,
   };
 }
 
@@ -289,6 +308,24 @@ export function validateSettingsPatch(patch: Record<string, unknown>): { ok: Par
           out[k] = [...new Set(list)].join(','); break;
         }
         case 'counterScale': num(k, 50, 300); break;
+        case 'chatOverlayScale': num(k, 50, 300); break;
+        case 'chatOverlayHideSec': num(k, 0, 3600); break;
+        case 'chatOverlay':
+          if (!['off', 'twitch', 'all'].includes(String(patch[k]))) throw new Error('Неверный режим чата на экране');
+          out[k] = patch[k]; break;
+        case 'chatOverlayStyle':
+          if (!['dark', 'light', 'clear'].includes(String(patch[k]))) throw new Error('Неверный стиль чата на экране');
+          out[k] = patch[k]; break;
+        case 'youtubeClientId': {
+          const v = String(patch[k] ?? '').trim();
+          if (v && !/^[0-9]{5,20}-[a-z0-9]{10,64}\.apps\.googleusercontent\.com$/i.test(v)) throw new Error('Client ID Google выглядит неверно: он похож на 123456789012-abc….apps.googleusercontent.com');
+          out[k] = v; break;
+        }
+        case 'youtubeClientSecret': {
+          const v = String(patch[k] ?? '').trim();
+          if (v && !/^[A-Za-z0-9_-]{10,100}$/.test(v)) throw new Error('Client secret Google выглядит неверно: он похож на GOCSPX-… — скопируйте его целиком');
+          out[k] = v; break;
+        }
         case 'counterStyle':
           if (!['dark', 'light', 'clear', 'twitch'].includes(String(patch[k]))) throw new Error('Неверный стиль счётчиков');
           out[k] = patch[k]; break;
@@ -322,7 +359,7 @@ export function validateSettingsPatch(patch: Record<string, unknown>): { ok: Par
           if (!allowed.includes(String(patch[k]))) throw new Error('Неверное положение overlay');
           out[k] = patch[k]; break;
         }
-        case 'allowManageRewards': case 'showCaption': case 'launchObsWithBot': case 'recoverMissed': case 'manageRedemptionStatus': case 'audioOnly': case 'autoUpdateCheck': case 'statsOverlayLabels': case 'ttsFilter': case 'rewardsOnlyLive': case 'autoShoutout': case 'ttsViewerVoice': case 'ttsEnabled': case 'telegramEnabled':
+        case 'allowManageRewards': case 'showCaption': case 'launchObsWithBot': case 'recoverMissed': case 'manageRedemptionStatus': case 'audioOnly': case 'autoUpdateCheck': case 'statsOverlayLabels': case 'ttsFilter': case 'rewardsOnlyLive': case 'autoShoutout': case 'ttsViewerVoice': case 'ttsEnabled': case 'telegramEnabled': case 'chatTwitch': case 'chatYoutube':
           out[k] = Boolean(patch[k]); break;
         case 'clientId': {
           const v = String(patch[k] ?? '').trim();

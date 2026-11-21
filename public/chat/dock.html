@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Twitch Alert Bot — Chat</title>
+<link rel="stylesheet" href="/chat/dock.css">
+</head>
+<body>
+<header>
+  <span class="pf" id="pf-twitch"></span>
+  <span class="pf" id="pf-youtube"></span>
+  <span class="screen" id="screen" hidden></span>
+</header>
+<div id="conn" class="note" hidden></div>
+<div id="notes"></div>
+<main id="list" aria-live="polite"></main>
+<button type="button" id="more" class="more" hidden></button>
+<div class="composer">
+  <div class="targets" id="targets"></div>
+  <div class="row">
+    <input type="text" id="text" maxlength="500" autocomplete="off">
+    <button type="button" id="send" class="send"></button>
+  </div>
+  <div class="result" id="result"></div>
+</div>
+<script src="/chat/chat.js"></script>
+<script src="/chat/dock.js"></script>
+</body>
+</html>

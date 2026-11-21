@@ -1,5 +1,25 @@
 [
   {
+    "version": "2.1.0",
+    "date": "2026-11-22",
+    "changes": [
+      "Общий чат: новый раздел «Чат» — чат Twitch и YouTube в одной ленте, значок площадки у каждого сообщения, смайлики Twitch, Super Chat и bits.",
+      "Писать можно сразу во все площадки — из панели или из нового дока «Чат» в OBS (кнопки Twitch / YouTube выбирают, куда отправить).",
+      "YouTube подключается только через официальный YouTube API (свой бесплатный проект Google Cloud, вход по коду на google.com/device) — пошаговая инструкция в «Чат» → «Площадки».",
+      "Чат на экране стрима (по желанию, по умолчанию выключен): «Только Twitch» или «Все площадки»; стиль, размер, время показа; команды «!…» и боты не показываются.",
+      "Правила площадок: в Twitch не уходят ссылки на другие площадки, общий чат на экране — только с предупреждением (правила Twitch об одновременной трансляции), вкладка «Правила площадок». Сообщения чата хранятся только в памяти.",
+      "Чтобы бот читал и писал чат Twitch, один раз войдите в Twitch заново — Twitch спросит новое разрешение."
+    ],
+    "changes_en": [
+      "Combined chat: a new “Chat” section — Twitch and YouTube chat in one feed, a platform icon on every message, Twitch emotes, Super Chats and bits.",
+      "You can write to all platforms at once — from the panel or from the new “Chat” dock in OBS (the Twitch / YouTube buttons choose where to send).",
+      "YouTube connects only through the official YouTube API (your own free Google Cloud project, sign-in with a code at google.com/device) — step-by-step guide in “Chat” → “Platforms”.",
+      "Chat on stream (optional, off by default): “Twitch only” or “All platforms”; style, size, display time; “!…” commands and bots aren’t shown.",
+      "Platform rules: links to other platforms aren’t sent to Twitch, the combined chat on stream comes with a warning (Twitch simulcasting rules), a “Platform rules” tab. Chat messages are kept only in memory.",
+      "For the bot to read and write Twitch chat, sign in to Twitch again once — Twitch will ask for the new permission."
+    ]
+  },
+  {
     "version": "2.0.0",
     "date": "2026-11-21",
     "changes": [

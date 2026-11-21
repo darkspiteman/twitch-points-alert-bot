@@ -73,6 +73,8 @@ Twitch **не поддерживает PKCE** (в документации Autho
 | `obs-ws.ts` | клиент OBS WebSocket 5 (только чтение: GetStreamStatus, GetStats, GetVideoSettings); пароль и порт — из `plugin_config/obs-websocket/config.json` |
 | `autostart.ts` | автозапуск через `HKCU\...\Run` |
 | `i18n.ts` | английский язык (1.4.0): словарь сообщений сервера «русский шаблон → английский», `tr()` и `localize()` для ответов панели |
+| `chat.ts` | общий чат (2.1.0): лента в памяти (`ChatBuffer`, 200 сообщений), разбор EventSub `channel.chat.*`, ссылки на другие площадки, фильтр экрана |
+| `youtube.ts` | чат YouTube (2.1.0): вход Google (Device Flow, свой клиент пользователя), YouTube Data API v3 — поиск эфира, чтение и отправка, квота |
 
 ## Ключевые решения
 
@@ -189,3 +191,23 @@ DNS rebinding), изменяющие запросы требуют заголо�
   чтобы не мигала при открытии; в доке — поле `theme` payload `/ws/stats`.
 - Метки источников на странице OBS / Streamlabs: страницы статистики подключаются к `/ws/stats?kind=dock|overlay|counter`
   (`&preview=1` — предпросмотр в панели, не считается); `Hub.statsSources()` → `setup.sources` в `/api/stats`.
+
+### 2.1.0 — общий чат Twitch + YouTube
+
+- Правила площадок (проверены 21.11.2026): Twitch при одновременной трансляции запрещает показывать зрителям чат и активность других
+  площадок и звать смотреть в другом месте; для себя (док) — можно. YouTube запрещает читать сайт программами — только YouTube Data API.
+  Поэтому: док — для стримера; экран — отдельная настройка `chatOverlay` (`off` по умолчанию | `twitch` | `all` с подтверждением и записью
+  в журнал); в Twitch не уходят ссылки на другие площадки (`hasOtherPlatformLink`, сервер и подсказка в доке).
+- Twitch: необязательные права `user:read:chat`, `user:write:chat` (добавлены к правам статистики, без них бот работает);
+  EventSub `channel.chat.message`, `…message_delete`, `…clear_user_messages`, `…clear` (условие `broadcaster_user_id` = `user_id` = стример);
+  отправка — Helix `POST /chat/messages` (`is_sent`, `drop_reason`).
+- YouTube: стример создаёт свой проект Google Cloud и клиент OAuth «TVs and Limited Input devices» (Client ID и Client secret — в настройках,
+  secret шифруется DPAPI, как ключи API). Вход — Device Flow (`oauth2.googleapis.com/device/code` → `/token`), scope
+  `https://www.googleapis.com/auth/youtube`; вход хранится в `meta.youtube_tokens` (DPAPI). Опрос: `liveBroadcasts.list?broadcastStatus=active`
+  (1 единица, раз в минуту) → `snippet.liveChatId` → `liveChat/messages` (5 единиц, не чаще раза в 10 с) → отправка (20 единиц).
+  Квота за «тихоокеанские» сутки — `meta.youtube_quota`. Эфир ищется и чат читается, только пока открыт док, экран или страница «Чат»
+  (`Hub.chatClientCount`). Первая порция сообщений помечается `history` и на экран не идёт.
+- Сообщения — только в памяти (`ChatBuffer`), в базу не пишутся (политика разработчиков YouTube).
+- `/ws/chat?kind=dock|overlay[&preview=1]`: `chat-init` (лента, оформление, состояние), `chat-msg`, `chat-del`, `chat-clear`, `chat-status`.
+  Экрану сервер шлёт только то, что можно показать (`onScreen`: режим, без команд «!…», ботов и истории). Отправка из дока — `POST /api/chat/send`.
+  Метки «на связи» — `Hub.chatSources()` в `setup.sources` (`chatDock`, `chatOverlay`).

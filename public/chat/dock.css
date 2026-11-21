@@ -1,0 +1,85 @@
+/* Док общего чата (2.1.0): оформление как у панели бота и дока статистики (палитры — из настроек бота). */
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 400 700; font-display: swap; src: url(/panel/fonts/inter-cyrillic.woff2) format("woff2"); unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 400 700; font-display: swap; src: url(/panel/fonts/inter-latin.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+:root {
+  --bg: #0D0C12;
+  --tile: #1F1C2B;
+  --tile-hi: #2A2639;
+  --line: #2E2A42;
+  --text: #EDEBF5;
+  --muted: #A49FBA;
+  --accent: #9A6BFF;
+  --accent-soft: rgba(154, 107, 255, .16);
+  --good: #3DD68C;
+  --warn: #FFB547;
+  --bad: #FF5C67;
+  --twitch: #A970FF;
+  --youtube: #FF4E45;
+  color-scheme: dark;
+}
+:root[data-palette="midnight"] { --bg: #0A0E16; --tile: #1A2232; --tile-hi: #232D41; --line: #29354B; --text: #E9EEF7; --muted: #9AA7BE; --accent: #5B8CFF; --accent-soft: rgba(91, 140, 255, .18); }
+:root[data-palette="graphite"] { --bg: #131316; --tile: #26262C; --tile-hi: #303037; --line: #36363F; --text: #EEEEF1; --muted: #A5A5B0; --accent: #8C7BFF; --accent-soft: rgba(140, 123, 255, .16); }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.45 "Inter", "Segoe UI", system-ui, sans-serif; }
+body { display: flex; flex-direction: column; padding: 8px; min-width: 200px; gap: 6px; }
+body.embed { padding: 0; background: transparent; }
+[hidden] { display: none !important; }
+
+header { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pf { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 5px; background: var(--tile); color: var(--muted); font-size: 11.5px; font-weight: 600; cursor: default; }
+.pf .ic { width: 14px; height: 14px; }
+.pf::after { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: .6; }
+.pf.ok::after { background: var(--good); opacity: 1; }
+.pf.warn::after { background: var(--warn); opacity: 1; }
+.pf.bad::after { background: var(--bad); opacity: 1; }
+#pf-twitch .ic { color: var(--twitch); }
+#pf-youtube .ic { color: var(--youtube); }
+.screen { margin-left: auto; padding: 3px 8px; border-radius: 5px; font-size: 11px; font-weight: 600; background: var(--accent-soft); color: var(--text); }
+.screen.risk { background: rgba(255, 92, 103, .18); color: var(--bad); }
+
+#notes:empty { display: none; }
+#notes { display: grid; gap: 4px; }
+.note { padding: 6px 8px; border-radius: 5px; font-size: 12px; border-left: 3px solid var(--warn); background: var(--tile); }
+.note.bad { border-color: var(--bad); }
+
+main { flex: 1; min-height: 80px; overflow-y: auto; background: var(--tile); border-radius: 8px; padding: 6px 4px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.empty { color: var(--muted); padding: 10px; text-align: center; font-size: 12px; }
+.msg { padding: 3px 6px; border-radius: 5px; overflow-wrap: anywhere; }
+.msg:hover { background: var(--tile-hi); }
+.msg .pi { display: inline-flex; vertical-align: -3px; margin-right: 4px; }
+.msg .pi .ic { width: 15px; height: 15px; }
+.p-twitch .pi { color: var(--twitch); }
+.p-youtube .pi { color: var(--youtube); }
+.bd { display: inline-block; min-width: 15px; height: 15px; line-height: 15px; padding: 0 3px; margin-right: 3px; border-radius: 3px; font-size: 10px; font-weight: 700; text-align: center; vertical-align: 1px; background: var(--tile-hi); color: var(--muted); }
+.bd-broadcaster { background: #E91916; color: #fff; }
+.bd-moderator { background: #00AD03; color: #fff; }
+.bd-vip { background: #E005B9; color: #fff; }
+.bd-subscriber, .bd-member { background: var(--accent); color: #fff; }
+.nick { font-weight: 700; }
+.nick::after { content: ":"; color: var(--muted); font-weight: 400; margin-right: 4px; }
+.amount { display: inline-block; margin-right: 5px; padding: 0 6px; border-radius: 4px; background: var(--warn); color: #1a1300; font-weight: 700; font-size: 11.5px; }
+.k-paid { background: rgba(255, 181, 71, .1); }
+.k-event { color: var(--muted); font-style: italic; }
+.emote { height: 22px; vertical-align: middle; margin: -3px 1px; }
+
+.more { align-self: center; margin-top: -40px; position: relative; z-index: 1; border: 0; border-radius: 14px; padding: 5px 12px; background: var(--accent); color: #fff; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; box-shadow: 0 2px 8px rgba(0, 0, 0, .4); }
+
+.composer { display: grid; gap: 5px; }
+.targets { display: flex; gap: 5px; flex-wrap: wrap; }
+.target { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px 3px 7px; border-radius: 14px; border: 1px solid var(--line); background: transparent; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.target .ic { width: 14px; height: 14px; }
+.target[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+.target[aria-pressed="true"].t-twitch .ic { color: var(--twitch); }
+.target[aria-pressed="true"].t-youtube .ic { color: var(--youtube); }
+.target:disabled { opacity: .45; cursor: not-allowed; }
+.row { display: flex; gap: 5px; }
+#text { flex: 1; min-width: 0; padding: 7px 9px; border-radius: 6px; border: 1px solid var(--line); background: var(--tile); color: var(--text); font: inherit; }
+#text:focus { outline: none; border-color: var(--accent); }
+.send { display: inline-flex; align-items: center; justify-content: center; width: 36px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; cursor: pointer; }
+.send .ic { width: 17px; height: 17px; }
+.send:disabled { opacity: .5; cursor: default; }
+.result { min-height: 16px; font-size: 11.5px; color: var(--muted); }
+.result.ok { color: var(--good); }
+.result.bad { color: var(--bad); }
+.result.warn { color: var(--warn); }
+body.embed .composer { padding-bottom: 2px; }
