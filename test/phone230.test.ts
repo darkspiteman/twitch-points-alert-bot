@@ -20,8 +20,19 @@ test('phone commands, pairing, revocation and isolation from desktop management'
   let marks = 0;
   let triggered = '';
   const remote = new RemoteStore({ load: () => saved, save: value => { saved = value; } });
+  const images = [
+    { platform: 'kick', image: { t: 'Wave', e: 'https://files.kick.com/emotes/123/fullsize' } },
+    { platform: 'vk', image: { t: ':wave:', e: 'https://images.live.vkvideo.ru/smile/123.png' } },
+  ];
+  const emoteMessages = images.flatMap(({ platform, image }) => [
+    { platform, id: platform + '-mixed', text: 'Hi ' + image.t + '!', parts: [{ t: 'Hi ' }, image, { t: '!' }] },
+    { platform, id: platform + '-only', text: image.t, parts: [image] },
+  ]);
+  const plainMessages = Array.from({ length: 47 }, (_, i) => ({
+    id: String(i), platform: 'kick', user: 'Viewer', text: 'Hello', parts: [{ t: 'Hello' }], userId: 'private',
+  }));
   const app = { remote, opts: { remotePort: 0 }, lang: 'en', journal() {}, pushRemote() {},
-    chat: { list: () => Array.from({ length: 51 }, (_, i) => ({ id: String(i), platform: 'kick', user: 'Viewer', text: 'Hello', userId: 'private' })) },
+    chat: { list: () => [...plainMessages, ...emoteMessages.map(m => ({ ...m, user: 'Viewer', userId: 'private' }))] },
     sendChat: async (text: string, to: { twitch: boolean; youtube: boolean }) => {
       assert.equal(text, 'Reply'); assert.deepEqual(to, { twitch: true, youtube: false });
       return { results: [{ platform: 'twitch', ok: true }] };
@@ -42,7 +53,15 @@ test('phone commands, pairing, revocation and isolation from desktop management'
   assert.ok(!saved.includes(token));
   const get = (path: string, method = 'GET', key = token, extra = {}) => fetch(base + path, { method,
     headers: { authorization: 'Bearer ' + key, 'x-tab-request': '1', ...extra } });
-  assert.match(await (await get('/r')).text(), /remote.js/);
+  const page = await get('/r');
+  assert.match(await page.text(), /remote.js/);
+  const directives = (page.headers.get('content-security-policy') ?? '').split(';').map(d => d.trim().split(/\s+/));
+  const sources = (name: string) => directives.find(([key]) => key === name)?.slice(1);
+  assert.deepEqual(new Set(sources('img-src')), new Set([
+    "'self'", 'https://static-cdn.jtvnw.net', 'https://files.kick.com/emotes/', 'https://images.live.vkvideo.ru/smile/',
+  ]));
+  assert.deepEqual(sources('default-src'), ["'self'"]);
+  assert.deepEqual(sources('frame-ancestors'), ["'none'"]);
   for (const [path, method] of [['/api/remote','GET'], ['/api/settings','GET'], ['/api/remote/link','POST'], ['/api/shutdown','POST'], ['/panel/','GET']]) {
     assert.equal((await get(path, method)).status, method === 'POST' ? 405 : 404);
   }
@@ -51,6 +70,7 @@ test('phone commands, pairing, revocation and isolation from desktop management'
   const { messages } = await (await get('/r/api/chat')).json() as { messages: unknown[] };
   assert.equal(messages.length, 50);
   assert.deepEqual(messages[0], { id: '1', platform: 'kick', name: 'Viewer', text: 'Hello' });
+  assert.deepEqual(messages.slice(-4), emoteMessages.map(m => ({ ...m, name: 'Viewer' })));
   const send = (body: string) => fetch(base + '/r/api/chat/send', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'x-tab-request': '1' }, body });
   assert.equal((await send('{}')).status, 400);
   assert.deepEqual(await (await send(JSON.stringify({ text: 'Reply', twitch: true }))).json(), { results: [{ platform: 'twitch', ok: true }] });

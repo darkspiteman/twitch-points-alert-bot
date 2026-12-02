@@ -101,7 +101,20 @@ async function readChat() {
         const row = document.createElement('li');
         const author = document.createElement('strong');
         author.textContent = platformName(message.platform) + ' · ' + message.name;
-        row.append(author, ' — ' + message.text);
+        row.append(author, ' — ');
+        for (const part of message.parts?.length ? message.parts : [{ t: message.text }]) {
+          if (!/^https:\/\/(?:files\.kick\.com\/emotes\/|images\.live\.vkvideo\.ru\/smile\/|static-cdn\.jtvnw\.net\/)/.test(part.e || '')) {
+            row.append(part.t);
+            continue;
+          }
+          const image = document.createElement('img');
+          image.className = 'emote';
+          image.alt = image.title = part.t;
+          image.referrerPolicy = 'no-referrer';
+          image.addEventListener('error', () => image.replaceWith(part.t), { once: true });
+          image.src = part.e;
+          row.append(image);
+        }
         return row;
       }));
       if (atEnd) feed.scrollTop = feed.scrollHeight;

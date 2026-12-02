@@ -1,5 +1,15 @@
 [
   {
+    "version": "2.3.2",
+    "date": "2026-12-03",
+    "changes": [
+      "В чате пульта на телефоне отображаются картинки смайликов Kick и VK Видео Live."
+    ],
+    "changes_en": [
+      "Kick and VK Video Live emotes now appear as images in the phone remote chat."
+    ]
+  },
+  {
     "version": "2.3.1",
     "date": "2026-12-03",
     "changes": [

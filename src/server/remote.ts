@@ -188,7 +188,7 @@ export class RemoteLan {
     try {
       const host = this.hostOf(req);
       if (!host) throw new HttpError(403, 'Доступ запрещён: неверный заголовок Host');
-      res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+      res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' https://static-cdn.jtvnw.net https://files.kick.com/emotes/ https://images.live.vkvideo.ru/smile/; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
       res.setHeader('Referrer-Policy', 'no-referrer');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       const method = req.method ?? 'GET';
@@ -226,7 +226,9 @@ export class RemoteLan {
     const a = this.app;
     if (method === 'GET' && sub === 'chat') {
       res.setHeader('Cache-Control', 'no-store');
-      const messages = a.chat.list().slice(-50).map(({ platform, id, user, text }) => ({ platform, id, name: user, text }));
+      const messages = a.chat.list().slice(-50).map(({ platform, id, user, text, parts }) => ({
+        platform, id, name: user, text, ...(parts?.some(part => part.e) ? { parts } : {}),
+      }));
       reply(res, 200, { messages });
       return;
     }
