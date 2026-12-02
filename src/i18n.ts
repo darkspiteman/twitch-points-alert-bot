@@ -24,6 +24,8 @@ const CYR = /[А-Яа-яЁё]/;
 // Словарь. Названия разделов и кнопок совпадают с английской панелью (public/panel/i18n.js).
 // ---------------------------------------------------------------------------------------------
 const EN: Array<[string, string]> = [
+  ['При остановке бота возвращены баллы за {n} неотыгранных погашений', 'On shutdown, points were refunded for {n} unplayed redemptions'],
+  ['После перезапуска возвращены баллы за {n} неотыгранных погашений', 'After restart, points were refunded for {n} unplayed redemptions'],
   // ---- общие ----
   ['оповещение', 'alert'],
   ['ошибка', 'error'],
@@ -541,6 +543,13 @@ const EN: Array<[string, string]> = [
   ['Twitch не принял сообщение: {e}', 'Twitch didn’t accept the message: {e}'],
   ['причина не указана', 'no reason given'],
   ['Чат YouTube не подключён', 'YouTube chat isn’t connected'],
+  ['Введите имя канала или ссылку на его страницу.', 'Enter the channel name or a link to its page.'],
+  ['Некорректное имя канала Kick', 'Invalid Kick channel name'],
+  ['Kick: тайм-аут соединения', 'Kick connection timed out'],
+  ['Kick: соединение закрыто', 'Kick connection closed'],
+  ['Некорректное имя канала VK', 'Invalid VK channel name'],
+  ['Неизвестный формат истории VK', 'Unrecognized VK chat history format'],
+  ['Ошибка подключения VK', 'VK connection failed'],
   ['Чат YouTube: вход выполнен ({c})', 'YouTube chat: signed in ({c})'],
   ['Не удалось расшифровать Client secret Google (например, база перенесена с другого компьютера) — вставьте его заново в «Чат» → «Площадки».', 'Couldn’t decrypt the Google Client secret (for example, the database was moved from another computer) — paste it again in “Chat” → “Platforms”.'],
   ['Неверный режим чата на экране', 'Invalid on-screen chat mode'],
@@ -655,7 +664,7 @@ export function tr(text: string, lang: Lang): string {
 }
 
 /** Поля с текстом сообщений, которые переводятся в ответах панели. Названия наград и файлов не трогаются. */
-const MESSAGE_KEYS = new Set(['error', 'message', 'note', 'reason', 'stepText', 'status_msg', 'lastError', 'licenseLabel', 'attribution']);
+const MESSAGE_KEYS = new Set(['error', 'message', 'note', 'reason', 'stepText', 'status_msg', 'detail', 'lastError', 'licenseLabel', 'attribution']);
 
 /**
  * Перевод ответа для панели: копия объекта, в которой переведены поля-сообщения

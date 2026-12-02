@@ -253,11 +253,26 @@ export class Updater {
       }
 
       // 4. Зависимости
-      const missing = Object.keys(pkg.dependencies ?? {}).filter((dep) => !fs.existsSync(path.join(root, 'node_modules', dep, 'package.json')));
+      const lockPkgs = (() => {
+        try { return (JSON.parse(String(byRel.get('package-lock.json') ?? '')) as { packages?: Record<string, { version?: string }> }).packages ?? {}; } catch { return {}; }
+      })();
+      const installedVersion = (dep: string): string | null => {
+        try { return String((JSON.parse(fs.readFileSync(path.join(root, 'node_modules', dep, 'package.json'), 'utf8')) as { version?: unknown }).version ?? ''); } catch { return null; }
+      };
+      const missing = Object.keys(pkg.dependencies ?? {}).filter((dep) => {
+        const have = installedVersion(dep);
+        if (have === null) return true; // не установлена
+        const want = lockPkgs[`node_modules/${dep}`]?.version;
+        return Boolean(want) && have !== want; // установлена другая версия, чем в подписанном package-lock.json
+      });
       if (missing.length) {
         this.setStep('deps');
         try { await (this.d.runNpm ?? runNpmInstall)(root); } catch { throw new Error(`Не удалось установить зависимости (${missing.join(', ')}). Запустите install.cmd вручную.`); }
-        const still = missing.filter((dep) => !fs.existsSync(path.join(root, 'node_modules', dep, 'package.json')));
+        const still = missing.filter((dep) => {
+          const have = installedVersion(dep);
+          const want = lockPkgs[`node_modules/${dep}`]?.version;
+          return have === null || (Boolean(want) && have !== want);
+        });
         if (still.length) throw new Error(`Не установлены зависимости: ${still.join(', ')}. Запустите install.cmd вручную.`);
       }
 

@@ -23,7 +23,7 @@ if (!process.env.TAB_DATA_DIR) {
 
 // Восстановление из резервной копии (подготовлено в панели): до открытия базы.
 try {
-  const r = applyPendingRestore(paths.dataDir, paths.dbFile, paths.mediaDir);
+  const r = applyPendingRestore(paths.dataDir);
   if (r) log.info(`Данные восстановлены из резервной копии (версия ${r.version}, медиафайлов: ${r.mediaFiles}); прежние — в restore-previous`);
 } catch (e) { log.error('Не удалось восстановить данные из резервной копии — бот запускается с прежними данными', e); }
 

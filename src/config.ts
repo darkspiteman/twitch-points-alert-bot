@@ -153,6 +153,10 @@ export interface Settings {
   /** 2.1.0: общий чат — Twitch и YouTube (официальный API: свой клиент Google, секрет в базе — зашифрован). */
   chatTwitch: boolean;
   chatYoutube: boolean;
+  chatKick: boolean;
+  kickChannel: string;
+  chatVk: boolean;
+  vkChannel: string;
   youtubeClientId: string;
   youtubeClientSecret: string;
   /** Чат на экране стрима: выключен, только Twitch или все площадки (риск по правилам Twitch — на стримере). */
@@ -242,6 +246,8 @@ export function defaultSettings(): Settings {
     autoShoutout: false,
     chatTwitch: true,
     chatYoutube: false,
+    chatKick: false, kickChannel: '',
+    chatVk: false, vkChannel: '',
     youtubeClientId: '',
     youtubeClientSecret: '',
     chatOverlay: 'off',
@@ -316,6 +322,20 @@ export function validateSettingsPatch(patch: Record<string, unknown>): { ok: Par
         case 'chatOverlayStyle':
           if (!['dark', 'light', 'clear'].includes(String(patch[k]))) throw new Error('Неверный стиль чата на экране');
           out[k] = patch[k]; break;
+        case 'chatKick': case 'chatVk':
+          out[k] = Boolean(patch[k]); break;
+        case 'kickChannel': case 'vkChannel': {
+          const input = patch[k];
+          if (typeof input !== 'string') throw new Error('Введите имя канала или ссылку на его страницу.');
+          const value = input.trim();
+          const address = k === 'kickChannel'
+            ? /^(?:https?:\/\/)?(?:www\.)?kick\.com\/([a-z0-9_-]+)\/?$/i
+            : /^(?:https?:\/\/)?live\.vkvideo\.ru\/([a-z0-9_-]+)\/?$/i;
+          const slug = address.exec(value)?.[1] ?? value;
+          const maxLength = k === 'kickChannel' ? 64 : 100;
+          if (slug.length > maxLength || (slug && !/^[a-z0-9_-]+$/i.test(slug))) throw new Error('Введите имя канала или ссылку на его страницу.');
+          out[k] = slug.toLowerCase(); break;
+        }
         case 'youtubeClientId': {
           const v = String(patch[k] ?? '').trim();
           if (v && !/^[0-9]{5,20}-[a-z0-9]{10,64}\.apps\.googleusercontent\.com$/i.test(v)) throw new Error('Client ID Google выглядит неверно: он похож на 123456789012-abc….apps.googleusercontent.com');

@@ -277,8 +277,10 @@ export function cancelPendingRestore(dataDir: string): void {
  * При запуске бота, до открытия базы: заменить базу и медиа подготовленными из копии.
  * Прежние файлы переносятся в data\restore-previous (одна, последняя, замена).
  */
-export function applyPendingRestore(dataDir: string, dbFile: string, mediaDir: string): RestoreInfo | null {
+export function applyPendingRestore(dataDir: string): RestoreInfo | null {
   const pending = path.join(dataDir, PENDING_DIR);
+  const dbFile = path.join(dataDir, DB_ENTRY);
+  const mediaDir = path.join(dataDir, 'media');
   const readyFile = path.join(pending, 'ready.json');
   if (!fs.existsSync(readyFile)) return null;
   const info = JSON.parse(fs.readFileSync(readyFile, 'utf8')) as RestoreInfo;
@@ -286,15 +288,17 @@ export function applyPendingRestore(dataDir: string, dbFile: string, mediaDir: s
   fs.rmSync(prev, { recursive: true, force: true });
   fs.mkdirSync(prev, { recursive: true });
   const moved: Array<[string, string]> = [];
+  let installedDb = false;
   const move = (from: string, to: string) => { if (fs.existsSync(from)) { fs.renameSync(from, to); moved.push([from, to]); } };
   try {
     for (const suf of ['', '-wal', '-shm']) move(dbFile + suf, path.join(prev, path.basename(dbFile) + suf));
     move(mediaDir, path.join(prev, 'media'));
     fs.renameSync(path.join(pending, DB_ENTRY), dbFile);
+    installedDb = true;
     fs.renameSync(path.join(pending, 'media'), mediaDir);
   } catch (e) {
     // Вернуть как было: бот запустится с прежними данными.
-    try { fs.rmSync(dbFile, { force: true }); } catch { /* */ }
+    try { if (installedDb) fs.rmSync(dbFile, { force: true }); } catch { /* */ }
     for (const [from, to] of moved.reverse()) { try { if (fs.existsSync(from)) fs.rmSync(from, { recursive: true, force: true }); fs.renameSync(to, from); } catch { /* */ } }
     fs.rmSync(pending, { recursive: true, force: true });
     throw e;

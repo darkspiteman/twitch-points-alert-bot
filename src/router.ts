@@ -85,6 +85,7 @@ export class RedemptionRouter extends EventEmitter {
       this.d.log.info(`Погашение ${ev.id} уже обработано — повтор пропущен`);
       return 'duplicate';
     }
+    if (source !== 'simulate' && ev.status === 'unfulfilled') db.setTwitchPending(ev.id, true);
     if (ev.status) this.twitchStatus.set(ev.id, ev.status);
     const who = ev.user_name || ev.user_login || 'зритель';
     const set = (status: string, msg: string): void => { db.setRedemptionStatus(ev.id, status, msg); this.emit('redemption', { id: ev.id, status, msg }); };
@@ -307,10 +308,81 @@ export class RedemptionRouter extends EventEmitter {
     if (!helix || !bid) return;
     helix.request('PATCH', '/channel_points/custom_rewards/redemptions', { id: redemptionId, broadcaster_id: bid, reward_id: reward.id }, { status })
       .then(() => {
+        this.d.db.setTwitchPending(redemptionId, false);
         if (status === 'CANCELED') this.d.journal('info', 'refund', `Баллы за «${reward.title}» возвращены зрителю`);
       })
       .catch((e: Error) => this.d.log.warn(`Не удалось изменить статус погашения на ${status}`, e));
   }
+  /** Ограничение по времени: результат или ошибка «таймаут» — зависший запрос не держит ни остановку, ни запуск. */
+  private withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+    let t: NodeJS.Timeout;
+    const timeout = new Promise<never>((_, rej) => { t = setTimeout(() => rej(new Error('timeout')), ms); t.unref?.(); });
+    return Promise.race([p, timeout]).finally(() => clearTimeout(t));
+  }
+
+  /** Можно ли боту сам менять статус этого погашения (те же условия, что у maybeUpdateStatus). */
+  private manageableReward(rewardId: string): RewardRow | null {
+    if (!this.d.db.getSettings().manageRedemptionStatus) return null;
+    const reward = this.d.db.getReward(rewardId);
+    if (!reward || !reward.manageable) return null;
+    return reward;
+  }
+
+  /**
+   * Остановка бота: погашения, которые не успели проиграться, возвращаем зрителям (CANCELED).
+   * Только свои награды, только те, что бот принял как UNFULFILLED, и только при включённой настройке manageRedemptionStatus.
+   * Общий бюджет времени ограничен; что не успело — доберёт сверка при следующем запуске.
+   */
+  async cancelLeftover(entries: Array<{ redemptionId: string; rewardId: string }>, budgetMs = 3000): Promise<number> {
+    const helix = this.d.helix();
+    const bid = this.d.broadcasterId();
+    if (!helix || !bid) return 0;
+    let n = 0;
+    const jobs: Promise<unknown>[] = [];
+    for (const e of entries) {
+      const reward = this.manageableReward(e.rewardId);
+      if (!reward || !this.d.db.isTwitchPending(e.redemptionId)) continue;
+      jobs.push(helix.request('PATCH', '/channel_points/custom_rewards/redemptions', { id: e.redemptionId, broadcaster_id: bid, reward_id: reward.id }, { status: 'CANCELED' })
+        .then(() => { this.d.db.setTwitchPending(e.redemptionId, false); this.twitchStatus.delete(e.redemptionId); n++; })
+        .catch((err: Error) => this.d.log.warn('Не удалось вернуть баллы при остановке', err)));
+    }
+    if (!jobs.length) return 0;
+    await this.withTimeout(Promise.allSettled(jobs), budgetMs).catch(() => {});
+    if (n) this.d.journal('info', 'refund', `При остановке бота возвращены баллы за ${n} неотыгранных погашений`);
+    return n;
+  }
+
+  /**
+   * Запуск бота: погашения, оставшиеся от прошлого запуска, не отыгранные и не отмеченные в Twitch, возвращаем зрителям.
+   * Смотрим только записи самого бота (twitch_pending) и только своих управляемых наград; чужие и неизвестные боту не трогаем.
+   */
+  async reconcileStale(startedBefore: number, perCallMs = 5000): Promise<number> {
+    const db = this.d.db;
+    const rows = db.stalePendingRedemptions(startedBefore);
+    if (!rows.length) return 0;
+    const helix = this.d.helix();
+    const bid = this.d.broadcasterId();
+    if (!helix || !bid) return 0;
+    let n = 0;
+    for (const { id, reward_id: rewardId } of rows) {
+      if (!this.manageableReward(rewardId)) continue;
+      const query = { broadcaster_id: bid, reward_id: rewardId, id };
+      try {
+        const response = await this.withTimeout(helix.request<{ data: Array<{ id: string; status: string }> }>(
+          'GET', '/channel_points/custom_rewards/redemptions', query), perCallMs);
+        const remote = response.data.find((entry) => entry.id === id);
+        if (!remote) continue;
+        if (remote.status === 'UNFULFILLED') {
+          await this.withTimeout(helix.request('PATCH', '/channel_points/custom_rewards/redemptions', query, { status: 'CANCELED' }), perCallMs);
+          n++;
+        }
+        db.setTwitchPending(id, false);
+      } catch (e) { this.d.log.warn('Сверка погашений: не удалось вернуть баллы', e); }
+    }
+    if (n) this.d.journal('info', 'refund', `После перезапуска возвращены баллы за ${n} неотыгранных погашений`);
+    return n;
+  }
+
   private maybeFulfill(reward: RewardRow, id: string): void { this.maybeUpdateStatus(reward, id, 'FULFILLED'); }
   private maybeCancel(reward: RewardRow, id: string): void { this.maybeUpdateStatus(reward, id, 'CANCELED'); }
 

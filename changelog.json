@@ -1,5 +1,19 @@
 [
   {
+    "version": "2.2.0",
+    "date": "2026-12-03",
+    "changes": [
+      "В общем чате можно включить чтение открытых каналов Kick и VK Видео Live. У каждой площадки своя настройка.",
+      "Блоки дока OBS можно сворачивать по отдельности. Док запоминает выбор после перезагрузки.",
+      "Улучшено восстановление наград Twitch после перебоев и завершения работы. При ошибке восстановления из копии бот возвращает прежнюю базу. Обновление проверяет версии зависимостей."
+    ],
+    "changes_en": [
+      "Read public Kick and VK Video Live channels in combined chat. Each platform has its own setting.",
+      "Collapse individual sections of the OBS dock. The dock remembers your choice after reload.",
+      "Improved Twitch reward recovery after interruptions and shutdown. A failed backup restore rolls back the database. Bot updates check dependency versions."
+    ]
+  },
+  {
     "version": "2.1.0",
     "date": "2026-11-22",
     "changes": [

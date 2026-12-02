@@ -6,7 +6,7 @@
   var TEXT = {
     ru: {
       connecting: 'Подключение к боту…', lost: 'Нет связи с ботом — переподключение…',
-      empty: 'Сообщений пока нет. Здесь появится чат Twitch и YouTube.',
+      empty: 'Сообщений пока нет. Здесь появятся сообщения с подключённых площадок.',
       placeholder: 'Сообщение в чат…', send: 'Отправить', more: 'Новые сообщения ↓',
       sent: 'Отправлено', sentTo: 'Отправлено: {0}', notSent: 'Не отправлено',
       tw_off: 'Чат Twitch выключен в панели бота («Чат» → «Площадки»)',
@@ -22,7 +22,7 @@
     },
     en: {
       connecting: 'Connecting to the bot…', lost: 'No connection to the bot — reconnecting…',
-      empty: 'No messages yet. Twitch and YouTube chat will appear here.',
+      empty: 'No messages yet. Messages from connected platforms will appear here.',
       placeholder: 'Message to chat…', send: 'Send', more: 'New messages ↓',
       sent: 'Sent', sentTo: 'Sent: {0}', notSent: 'Not sent',
       tw_off: 'Twitch chat is turned off in the bot panel (“Chat” → “Platforms”)',
@@ -88,8 +88,9 @@
     var row = el('div', 'msg p-' + m.platform + (m.kind !== 'msg' ? ' k-' + m.kind : ''));
     row.dataset.id = m.platform + ':' + m.id;
     var pi = el('span', 'pi');
-    pi.title = m.platform === 'twitch' ? 'Twitch' : 'YouTube';
-    pi.appendChild(icon(m.platform));
+    pi.title = { twitch: 'Twitch', youtube: 'YouTube', kick: 'Kick', vk: 'VK Video Live' }[m.platform] || m.platform;
+    if (m.platform === 'twitch' || m.platform === 'youtube') pi.appendChild(icon(m.platform));
+    else pi.textContent = m.platform === 'vk' ? 'VK' : pi.title;
     row.appendChild(pi);
     if (opts && opts.badges) {
       (m.badges || []).forEach(function (b) {

@@ -7,8 +7,8 @@ import { EventEmitter } from 'node:events';
  * данные пользователей, а истории чата боту не нужно.
  */
 
-export type ChatPlatform = 'twitch' | 'youtube';
-export const CHAT_PLATFORMS: readonly ChatPlatform[] = ['twitch', 'youtube'];
+export type ChatPlatform = 'twitch' | 'youtube' | 'kick' | 'vk';
+export const CHAT_PLATFORMS: readonly ChatPlatform[] = ['twitch', 'youtube', 'kick', 'vk'];
 
 /** Часть текста: обычный текст или смайлик (адрес картинки). */
 export interface ChatPart { t: string; e?: string }

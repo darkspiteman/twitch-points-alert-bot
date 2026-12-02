@@ -23,6 +23,8 @@ import { type Lang, effectiveLang, localize, tr } from './i18n.ts';
 import { StreamStats, STATS_SCOPES, STATS_EVENTS, STATS_EVENT_TYPES, SCOPE_MARKERS, SCOPE_SHOUTOUTS, KNOWN_BOTS, type StreamSummary } from './stats.ts';
 import { ChatBuffer, CHAT_SCOPES, CHAT_EVENTS, CHAT_EVENT_TYPES, SCOPE_CHAT_READ, SCOPE_CHAT_WRITE, applyTwitchChatEvent, hasOtherPlatformLink, onScreen, type ChatMessage, type ChatPlatform } from './chat.ts';
 import { YouTubeAuth, YouTubeChat, quotaDay } from './youtube.ts';
+import { KickChat } from './kick-chat.ts';
+import { VkLiveChat } from './vk-live-chat.ts';
 import type { ChatKind } from './server/hub.ts';
 import { TtsEngine, wavDurationMs, ttsPrepare, chooseVoice, type RunFn } from './tts.ts';
 import { PiperInstaller } from './piper.ts';
@@ -103,6 +105,8 @@ export class App extends EventEmitter {
   readonly chat: ChatBuffer;
   readonly youtubeAuth: YouTubeAuth;
   readonly youtube: YouTubeChat;
+  readonly kickChat: KickChat;
+  readonly vkLiveChat: VkLiveChat;
   /** Файлы-загрузчики дока и overlay статистики (пусто, если записать не удалось). */
   statsLoaders: StatsLoaders = { dock: '', overlay: '', counter: '', chatDock: '', chatOverlay: '' };
   readonly startedAt = Date.now();
@@ -112,6 +116,9 @@ export class App extends EventEmitter {
   /** Файл-загрузчик overlay для «Локального файла» в OBS/Streamlabs (пусто, если записать не удалось). */
   loaderPath = '';
   /** Первичная синхронизация наград (для тестов и диагностики). */
+  private readonly bootAt = Date.now();
+  private seenNotifications = new Set<string>();
+  private revocationTimer: NodeJS.Timeout | null = null;
   initialSync: Promise<unknown> = Promise.resolve();
 
   constructor(opts: AppOptions) {
@@ -209,6 +216,15 @@ export class App extends EventEmitter {
       searchMs: opts.youtubeSearchMs, minPollMs: opts.youtubePollMs,
     });
 
+    const incomingChat = {
+      onMessage: (m: ChatMessage) => { this.chat.add(m); },
+      onState: () => this.pushChatStatus(),
+    };
+    this.kickChat = new KickChat({ ...incomingChat, channel: () => this.db.getSettings().kickChannel,
+      enabled: () => { const s = this.db.getSettings(); return s.chatKick; } });
+    this.vkLiveChat = new VkLiveChat({ ...incomingChat, channel: () => this.db.getSettings().vkChannel,
+      enabled: () => { const s = this.db.getSettings(); return s.chatVk; } });
+
     this.eventsub = new EventSubClient({
       log: opts.logger.child('eventsub'), url: opts.eventsubUrl, keepaliveSeconds: opts.eventsubKeepaliveSec ?? 30, backoff: opts.eventsubBackoff,
       subscribe: (sessionId) => this.subscribe(sessionId),
@@ -290,11 +306,12 @@ export class App extends EventEmitter {
       if (n) this.journal('info', 'reward', `Эфира нет — награды бота на паузе в Twitch (${n})`);
     } else if (mine.length) {
       let n = 0;
+      const keep: string[] = [];
       for (const id of mine) {
         if (!this.db.getReward(id)?.manageable) continue;
-        try { await this.updateOwnReward(id, { is_paused: false }); n++; } catch (e) { this.log.warn(`Снятие паузы с награды ${id} не удалось`, e); }
+        try { await this.updateOwnReward(id, { is_paused: false }); n++; } catch (e) { keep.push(id); this.log.warn(`Снятие паузы с награды ${id} не удалось`, e); }
       }
-      mine = [];
+      mine = keep;
       if (n) this.journal('info', 'reward', live ? `Эфир начался — награды бота снова доступны (${n})` : `Награды бота сняты с паузы (${n})`);
     }
     this.db.setMeta('rewards_paused_offline', JSON.stringify(mine));
@@ -480,6 +497,8 @@ ${summaryText(last, this.lang)}` : head);
     return {
       twitch: { enabled: s.chatTwitch, loggedIn: ok, login: this.auth.user?.login ?? '', read: ok && this.auth.hasScope(SCOPE_CHAT_READ), write: ok && this.auth.hasScope(SCOPE_CHAT_WRITE) },
       youtube: { enabled: s.chatYoutube, configured: !!(s.youtubeClientId && s.youtubeClientSecret), auth: this.youtubeAuth.state, chat: this.youtube.state },
+      kick: { enabled: s.chatKick, channel: s.kickChannel, chat: this.kickChat.state },
+      vk: { enabled: s.chatVk, channel: s.vkChannel, chat: this.vkLiveChat.state },
       overlay: s.chatOverlay,
     };
   }
@@ -608,6 +627,12 @@ ${summaryText(last, this.lang)}` : head);
 
     this.eventsub.on('status', () => this.pushStatus());
     this.eventsub.on('notification', (msg) => {
+      const mid = msg.metadata?.message_id;
+      if (mid) {
+        if (this.seenNotifications.has(mid)) return;
+        this.seenNotifications.add(mid);
+        if (this.seenNotifications.size > 1000) this.seenNotifications.delete(this.seenNotifications.values().next().value as string);
+      }
       const st = msg.metadata?.subscription_type;
       if (st === 'stream.online' || st === 'stream.offline') this.queueRewardsLive(st === 'stream.online');
       if (st === 'channel.raid' && this.db.getSettings().autoShoutout) {
@@ -640,11 +665,14 @@ ${summaryText(last, this.lang)}` : head);
       this.journal('error', 'eventsub', `Twitch отменил подписку на награды: ${reasons[sub?.status] ?? sub?.status}. Переподключаюсь.`);
       if (sub?.status === 'authorization_revoked') { this.auth.validate().catch(() => {}); return; }
       // Пробуем создать подписку заново на новой сессии.
-      setTimeout(() => this.eventsub.restart(), 5000).unref();
+      if (this.revocationTimer) return; // перезапуск уже запланирован
+      this.revocationTimer = setTimeout(() => { this.revocationTimer = null; this.eventsub.restart(); }, 5000);
+      this.revocationTimer.unref();
     });
     this.eventsub.on('disconnected', () => this.journal('warn', 'eventsub', 'Соединение с Twitch EventSub потеряно, переподключаюсь…'));
     this.eventsub.on('session', ({ gapStartedAt }: { gapStartedAt: number | null }) => {
       this.journal('info', 'eventsub', gapStartedAt ? 'Соединение с Twitch EventSub восстановлено' : 'Подключено к Twitch EventSub');
+      if (gapStartedAt) void this.queueRewardsLive(null);
       if (gapStartedAt) this.router.recoverGap(gapStartedAt, Date.now()).catch((e) => this.log.warn('Восстановление пропущенных событий не удалось', e));
     });
     this.eventsub.on('fatal', (e: Error) => this.journal('error', 'eventsub', `Подписка на события невозможна: ${e.message}`));
@@ -725,8 +753,11 @@ ${summaryText(last, this.lang)}` : head);
     await this.auth.init();
     await this.youtubeAuth.init();
     this.youtube.kick();
+    this.kickChat.start();
+    this.vkLiveChat.start();
     if (this.auth.state.status === 'ok') {
-      this.initialSync = this.syncRewards().catch((e) => this.log.warn('Синхронизация наград при старте не удалась', e));
+      this.initialSync = this.syncRewards().then(() => this.queueRewardsLive(null)).catch((e) => this.log.warn('Синхронизация наград при старте не удалась', e));
+      void this.initialSync.then(() => this.router.reconcileStale(this.bootAt)).catch((e) => this.log.warn('Сверка погашений при старте не удалась', e));
       this.eventsub.start();
     }
     try {
@@ -880,10 +911,15 @@ ${summaryText(last, this.lang)}` : head);
     this.updater.stop();
     this.stats.stop();
     this.youtube.stop();
+    this.kickChat.stop();
+    this.vkLiveChat.stop();
     this.youtubeAuth.cancelLogin();
-    this.auth.dispose();
+    if (this.revocationTimer) clearTimeout(this.revocationTimer);
     await this.eventsub.stop();
     const left = this.queue.dispose();
+    await this.router.cancelLeftover(left.filter((i) => i.redemptionId).map((i) => ({ redemptionId: i.redemptionId!, rewardId: i.rewardId })), 3000)
+      .catch((e) => this.log.warn('Возврат баллов при остановке не удался', e));
+    this.auth.dispose();
     for (const item of left) if (item.redemptionId) this.db.setRedemptionStatus(item.redemptionId, 'dropped', 'Отменено: бот остановлен');
     await this.hub.close();
     this.db.close();

@@ -38,6 +38,7 @@
     var e = list.querySelector('.empty');
     if (e) list.removeChild(e);
     var row = C.messageEl(m, { badges: true });
+    if (m.platform === 'kick' || m.platform === 'vk') row.firstChild.setAttribute('aria-label', row.firstChild.title);
     Array.prototype.forEach.call(row.querySelectorAll('img'), function (img) { img.addEventListener('load', function () { if (follow) toBottom(); }); });
     list.appendChild(row);
     var rows = list.querySelectorAll('.msg');

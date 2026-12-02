@@ -286,6 +286,12 @@ export class Hub implements OverlayTransport {
     for (const p of this.panels) { try { p.close(1001, 'shutdown'); } catch { /* */ } }
     for (const c of this.statsClients) { try { c.close(1001, 'shutdown'); } catch { /* */ } }
     for (const c of this.chatClients.keys()) { try { c.close(1001, 'shutdown'); } catch { /* */ } }
+    // Не ждём рукопожатий закрытия дольше ~1 с: оставшиеся соединения обрываем, чтобы база успела закрыться до принудительного выхода.
+    const all = [this.overlayWss, this.panelWss, this.probeWss, this.statsWss, this.chatWss];
+    const socks = all.flatMap((w) => [...w.clients]);
+    const deadline = Date.now() + 1000;
+    while (Date.now() < deadline && socks.some((s) => s.readyState !== WebSocket.CLOSED)) await new Promise((r) => setTimeout(r, 25));
+    for (const s of socks) if (s.readyState !== WebSocket.CLOSED) { try { s.terminate(); } catch { /* */ } }
     await Promise.all([this.overlayWss, this.panelWss, this.probeWss, this.statsWss, this.chatWss].map((w) => new Promise((r) => w.close(() => r(null)))));
   }
 }

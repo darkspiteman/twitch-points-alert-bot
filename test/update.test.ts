@@ -303,3 +303,35 @@ test('HTTP: состояние обновлений и ссылки поддер
   assert.equal((await call('POST', '/api/update/seen')).status, 200);
   void json;
 });
+
+test('зависимости: установленная версия не совпадает с подписанным package-lock.json — npm запускается; совпадает — нет', async () => {
+  const lock = (v: string) => JSON.stringify({ packages: { 'node_modules/ws': { version: v } } });
+  // Установлена ws без версии/с другой версией → нужна переустановка.
+  let ctx = setupInstall();
+  fs.writeFileSync(path.join(ctx.root, 'node_modules', 'ws', 'package.json'), '{"name":"ws","version":"8.0.0"}');
+  let calls = 0;
+  let m = makeUpdater(ctx, { transport: zipTransport(release('1.2.0', { 'package-lock.json': lock('8.18.3') })), runNpm: async (cwd) => {
+    calls++;
+    fs.writeFileSync(path.join(cwd, 'node_modules', 'ws', 'package.json'), '{"name":"ws","version":"8.18.3"}');
+  } });
+  await m.u.check();
+  await m.u.install();
+  assert.equal(calls, 1, 'старая версия зависимости — npm запущен');
+
+  // Версия совпадает — npm не нужен.
+  ctx = setupInstall();
+  fs.writeFileSync(path.join(ctx.root, 'node_modules', 'ws', 'package.json'), '{"name":"ws","version":"8.18.3"}');
+  calls = 0;
+  m = makeUpdater(ctx, { transport: zipTransport(release('1.2.0', { 'package-lock.json': lock('8.18.3') })), runNpm: async () => { calls++; } });
+  await m.u.check();
+  await m.u.install();
+  assert.equal(calls, 0);
+
+  // npm не обновил версию — ошибка и откат.
+  ctx = setupInstall();
+  fs.writeFileSync(path.join(ctx.root, 'node_modules', 'ws', 'package.json'), '{"name":"ws","version":"8.0.0"}');
+  m = makeUpdater(ctx, { transport: zipTransport(release('1.2.0', { 'package-lock.json': lock('8.18.3') })), runNpm: async () => {} });
+  await m.u.check();
+  await assert.rejects(m.u.install(), /Не установлены зависимости/);
+  assert.equal(ctx.read('src/main.ts'), '// main 1.1.0');
+});

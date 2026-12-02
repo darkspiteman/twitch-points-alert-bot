@@ -370,7 +370,10 @@ test('резервная копия: скачать из панели, восс�
   // Перезапуск: бот останавливается, при запуске файлы меняются местами.
   await other.app.stop();
   const paths = makePaths(other.dir);
-  const info = applyPendingRestore(paths.dataDir, paths.dbFile, paths.mediaDir);
+  const unrelated = path.join(paths.dataDir, 'notes.txt');
+  fs.writeFileSync(unrelated, 'keep');
+  const info = applyPendingRestore(paths.dataDir);
+  assert.equal(fs.readFileSync(unrelated, 'utf8'), 'keep');
   assert.equal(info?.mediaFiles, 1);
   const db = new Db(paths.dbFile);
   try {
@@ -382,7 +385,7 @@ test('резервная копия: скачать из панели, восс�
   assert.ok(fs.existsSync(path.join(other.dir, 'restore-previous', 'bot.sqlite')), 'прежняя база сохранена');
   assert.equal(takeRestoreDone(other.dir)?.mediaFiles, 1);
   assert.equal(takeRestoreDone(other.dir), null, 'запись в журнал — один раз');
-  assert.equal(applyPendingRestore(paths.dataDir, paths.dbFile, paths.mediaDir), null, 'повторно не применяется');
+  assert.equal(applyPendingRestore(paths.dataDir), null, 'повторно не применяется');
 });
 
 test('восстановление: чужой архив, копия новой версии, испорченный архив и пути «../» — отказ, данные не трогаются', () => {

@@ -326,3 +326,109 @@ test('миграция схемы: старая база без video_id/play_mo
   assert.equal(r.play_mode, 'video');
   assert.equal(r.video_id, null);
 });
+
+test('награды только в эфире — неудачное снятие паузы остаётся в списке и повторяется', async () => {
+  const twitch = standardTwitch();
+  let fail = true;
+  const patches: Array<Record<string, unknown>> = [];
+  twitch.on('GET', '/streams', () => json(200, { data: [] }));
+  twitch.on('PATCH', '/channel_points/custom_rewards', (u, init) => {
+    const id = u.searchParams.get('id')!;
+    if (fail) return json(500, { message: 'boom' });
+    patches.push(JSON.parse(String(init.body)));
+    return json(200, { data: [{ id, title: id, cost: 100, prompt: '', is_enabled: true, is_paused: false, background_color: '' }] });
+  });
+  const { app } = await startApp({ twitch });
+  app.db.upsertTwitchReward({ id: 'own', title: 'own', cost: 100, prompt: '', manageable: true, is_enabled: true, background_color: '', raw: { is_paused: true } });
+  app.db.setMeta('rewards_paused_offline', JSON.stringify(['own']));
+  await app.queueRewardsLive(true);
+  assert.deepEqual(JSON.parse(app.db.getMeta('rewards_paused_offline')!), ['own'], 'ошибка Twitch — id не потерян');
+  fail = false;
+  await app.queueRewardsLive(true);
+  assert.deepEqual(patches, [{ is_paused: false }]);
+  assert.deepEqual(JSON.parse(app.db.getMeta('rewards_paused_offline')!), []);
+});
+
+test('бот запущен, когда стрим уже идёт, — награды снимаются с паузы при старте', async () => {
+  const twitch = standardTwitch();
+  const patches: Array<Record<string, unknown>> = [];
+  twitch.on('GET', '/streams', () => json(200, { data: [{ id: 's1', type: 'live', started_at: new Date().toISOString() }] }));
+  twitch.on('PATCH', '/channel_points/custom_rewards', (u, init) => {
+    const id = u.searchParams.get('id')!;
+    patches.push(JSON.parse(String(init.body)));
+    return json(200, { data: [{ id, title: id, cost: 100, prompt: '', is_enabled: true, is_paused: false, background_color: '' }] });
+  });
+  const first = await startApp({ twitch });
+  first.app.db.upsertTwitchReward({ id: 'own', title: 'own', cost: 100, prompt: '', manageable: true, is_enabled: true, background_color: '', raw: {} });
+  first.app.db.setMeta('rewards_paused_offline', JSON.stringify(['own']));
+  await first.app.stop();
+  await new Promise((r) => first.server.close(() => r(null)));
+  const second = await startApp({ twitch, dir: first.dir });
+  await waitFor(() => patches.length === 1);
+  assert.deepEqual(patches[0], { is_paused: false });
+  assert.deepEqual(JSON.parse(second.app.db.getMeta('rewards_paused_offline')!), []);
+});
+
+// ---------- погашения не должны пропадать при остановке и перезапуске ----------
+const redemptionPatches = (t: MockTwitch) => t.calls.filter((c) => c.method === 'PATCH' && c.url.includes('/custom_rewards/redemptions')).map((c) => ({ id: new URL(c.url).searchParams.get('id'), status: JSON.parse(c.body!).status as string }));
+const ownRewardsList = (t: MockTwitch) => t.on('GET', '/channel_points/custom_rewards', () => json(200, { data: [{ id: 'own', title: 'Своя', prompt: '', cost: 10, is_enabled: true, is_paused: false, background_color: '' }] }));
+
+test('остановка: недоигранные погашения своей награды получают CANCELED в Twitch', async () => {
+  const twitch = standardTwitch();
+  twitch.on('PATCH', '/channel_points/custom_rewards/redemptions', () => json(200, { data: [{}] }));
+  const { app } = await startApp({ twitch });
+  addReward(app, 'own', { manageable: true });
+  app.router.handleRedemption(redemptionEvent({ id: 'q1', rewardId: 'own' }), 'eventsub'); // overlay не подключён → в очереди
+  assert.equal(statusOf(app, 'q1'), 'queued');
+  assert.equal(app.db.isTwitchPending('q1'), true);
+  await app.stop();
+  assert.deepEqual(redemptionPatches(twitch), [{ id: 'q1', status: 'CANCELED' }]);
+});
+
+test('остановка: чужая награда или выключенная manageRedemptionStatus — в Twitch ничего не отправляется', async () => {
+  const twitch = standardTwitch();
+  twitch.on('PATCH', '/channel_points/custom_rewards/redemptions', () => json(200, { data: [{}] }));
+  const { app } = await startApp({ twitch });
+  addReward(app, 'own', { manageable: true });
+  addReward(app, 'sa', { manageable: false });
+  app.router.handleRedemption(redemptionEvent({ id: 'x1', rewardId: 'sa' }), 'eventsub');
+  app.db.updateSettings({ manageRedemptionStatus: false });
+  app.router.handleRedemption(redemptionEvent({ id: 'x2', rewardId: 'own' }), 'eventsub');
+  await app.stop();
+  assert.equal(redemptionPatches(twitch).length, 0);
+});
+
+test('перезапуск: забытое погашение своей награды, всё ещё UNFULFILLED, отменяется один раз; чужие и неизвестные боту не трогаются', async () => {
+  const dir = tmpDir();
+  const t1 = standardTwitch();
+  ownRewardsList(t1);
+  t1.on('PATCH', '/channel_points/custom_rewards/redemptions', () => json(500, { message: 'down' })); // при остановке отмена не прошла
+  const a = await startApp({ dir, twitch: t1 });
+  addReward(a.app, 'own', { manageable: true });
+  a.app.router.handleRedemption(redemptionEvent({ id: 'old-1', rewardId: 'own' }), 'eventsub');
+  a.app.router.handleRedemption(redemptionEvent({ id: 'old-2', rewardId: 'own', status: 'fulfilled' }), 'eventsub'); // Twitch уже закрыл — бот не ждёт ответа
+  assert.equal(a.app.db.isTwitchPending('old-1'), true);
+  await cleanup.pop()!();
+
+  const t2 = standardTwitch();
+  ownRewardsList(t2);
+  t2.on('GET', '/channel_points/custom_rewards/redemptions', () => json(200, { data: ['old-1', 'unknown-9'].map((id) => ({ id, user_id: '5', user_login: 'v', user_name: 'V', user_input: '', status: 'UNFULFILLED', redeemed_at: new Date().toISOString(), reward: { id: 'own', title: 'Своя', prompt: '', cost: 10 } })) }));
+  t2.on('PATCH', '/channel_points/custom_rewards/redemptions', () => json(200, { data: [{}] }));
+  const b = await startApp({ dir, twitch: t2 });
+  await waitFor(() => redemptionPatches(t2).length >= 1);
+  await delay(200);
+  assert.deepEqual(redemptionPatches(t2), [{ id: 'old-1', status: 'CANCELED' }]);
+  assert.equal(b.app.db.isTwitchPending('old-1'), false);
+  assert.ok(b.app.db.recentEvents().some((e) => /возвращены баллы за 1 неотыгранных/.test(e.message)));
+});
+
+test('повтор уведомления Twitch передаётся в статистику один раз', async (t) => {
+  const { app } = await startApp({ loggedIn: false });
+  const spy = t.mock.method(app.stats, 'handleNotification', () => {});
+  const metadata = { subscription_type: 'channel.follow', message_id: 'sample-1' };
+  const msg = { metadata, payload: { event: {} } };
+  app.eventsub.emit('notification', msg);
+  app.eventsub.emit('notification', msg);
+  app.eventsub.emit('notification', { ...msg, metadata: { ...metadata, message_id: 'sample-2' } });
+  assert.equal(spy.mock.callCount(), 2);
+});

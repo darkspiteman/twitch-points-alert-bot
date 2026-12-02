@@ -116,6 +116,8 @@ export class Db {
     if (!cols.includes('chroma_key')) this.raw.exec('ALTER TABLE rewards ADD COLUMN chroma_key INTEGER NOT NULL DEFAULT 0');
     if (!cols.includes('play_mode')) this.raw.exec("ALTER TABLE rewards ADD COLUMN play_mode TEXT NOT NULL DEFAULT 'video'");
     if (!cols.includes('tts')) this.raw.exec('ALTER TABLE rewards ADD COLUMN tts INTEGER NOT NULL DEFAULT 0');
+    const rcols = (this.raw.prepare('PRAGMA table_info(redemptions)').all() as { name: string }[]).map((c) => c.name);
+    if (!rcols.includes('twitch_pending')) this.raw.exec('ALTER TABLE redemptions ADD COLUMN twitch_pending INTEGER NOT NULL DEFAULT 0');
     const mcols = (this.raw.prepare('PRAGMA table_info(media)').all() as { name: string }[]).map((c) => c.name);
     if (!mcols.includes('source')) this.raw.exec("ALTER TABLE media ADD COLUMN source TEXT NOT NULL DEFAULT 'upload'");
     if (!mcols.includes('remote_ref')) this.raw.exec("ALTER TABLE media ADD COLUMN remote_ref TEXT NOT NULL DEFAULT ''");
@@ -310,6 +312,17 @@ export class Db {
   setRedemptionStatus(id: string, status: string, msg = ''): void {
     this.raw.prepare('UPDATE redemptions SET status = ?, status_msg = ? WHERE id = ?').run(status, msg, id);
   }
+  setTwitchPending(id: string, pending: boolean): void {
+    this.raw.prepare('UPDATE redemptions SET twitch_pending = ? WHERE id = ?').run(pending ? 1 : 0, id);
+  }
+  isTwitchPending(id: string): boolean {
+    return !!this.raw.prepare('SELECT 1 FROM redemptions WHERE id = ? AND twitch_pending = 1').get(id);
+  }
+  /** Погашения, принятые до beforeMs, не доведённые до конца и всё ещё неотмеченные в Twitch. */
+  stalePendingRedemptions(beforeMs: number): RedemptionRow[] {
+    return this.raw.prepare(`SELECT * FROM redemptions WHERE twitch_pending = 1 AND received_at < ? AND status IN ('dropped','queued','playing','held') ORDER BY received_at`)
+      .all(beforeMs) as unknown as RedemptionRow[];
+  }
   recentRedemptions(limit = 50): RedemptionRow[] {
     return this.raw.prepare('SELECT * FROM redemptions ORDER BY received_at DESC LIMIT ?').all(limit) as unknown as RedemptionRow[];
   }
@@ -319,7 +332,7 @@ export class Db {
   }
   /** При старте: всё, что осталось «в очереди» после прошлого запуска, — не воспроизводить. */
   dropStaleQueue(): number {
-    const r = this.raw.prepare(`UPDATE redemptions SET status = 'dropped', status_msg = 'Отменено: приложение было перезапущено' WHERE status IN ('queued','playing')`).run();
+    const r = this.raw.prepare(`UPDATE redemptions SET status = 'dropped', status_msg = 'Отменено: приложение было перезапущено' WHERE status IN ('queued','playing','held')`).run();
     return Number(r.changes);
   }
 

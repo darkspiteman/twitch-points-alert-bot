@@ -32,7 +32,7 @@ Step 'Установка зависимостей'
 if (-not (Test-Path (Join-Path $root 'node_modules\ws\package.json'))) {
   $npm = Join-Path (Split-Path $nodeExe) 'npm.cmd'
   if (-not (Test-Path $npm)) { $npm = 'npm.cmd' }
-  & $npm install --omit=dev --no-audit --no-fund
+  if (Test-Path (Join-Path $root 'package-lock.json')) { & $npm ci --omit=dev --no-audit --no-fund --ignore-scripts } else { & $npm install --omit=dev --no-audit --no-fund --ignore-scripts }
   if ($LASTEXITCODE -ne 0) { throw 'npm install завершился с ошибкой' }
 } else { Write-Host 'Зависимости уже установлены' }
 

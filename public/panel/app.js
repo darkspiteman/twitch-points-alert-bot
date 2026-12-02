@@ -1866,7 +1866,7 @@
 
   function renderChat() {
     var root = clear($('page-chat'));
-    root.appendChild(pageHead(T('Чат'), T('Чат Twitch и YouTube в одной ленте. Писать можно сразу во все площадки. Этот чат видите только вы.')));
+    root.appendChild(pageHead(T('Чат'), T('Сообщения с подключённых площадок собраны в одной ленте. Из неё можно писать в Twitch и YouTube.')));
     root.appendChild(pageTabs([['chat', T('Лента')], ['platforms', T('Площадки')], ['rules', T('Правила площадок')]], TABS.chat,
       function (t) { TABS.chat = t; renderChat(); }));
     if (!S.chat) { root.appendChild(h('p', { class: 'muted', text: T('Загрузка…') })); return; }
@@ -1906,6 +1906,23 @@
     box.appendChild(h('div', { class: 'small' }, goLink(T('Как добавить док чата в OBS →'), 'obs')));
   }
 
+  function appendReadOnlyPlatforms(box, c) {
+    [
+      ['kick', 'Kick', 'chatKick', 'kickChannel'],
+      ['vk', 'VK Video Live', 'chatVk', 'vkChannel'],
+    ].forEach(function (platform) {
+      var source = c[platform[0]];
+      var state = source && source.enabled && source.chat || { status: 'off' };
+      var label = { off: T('Выключено'), connecting: T('Подключение…'), connected: T('Подключено'), error: T('Ошибка') };
+      box.appendChild(h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h2', { text: platform[1] }),
+          h('span', { class: 'badge ' + ({ connected: 'ok', connecting: 'warn', error: 'bad' }[state.status] || ''), text: label[state.status] })),
+        settingField(T('Имя канала'), platform[3]),
+        settingField(T('Читать чат {0}', [platform[1]]), platform[2], { type: 'check', hint: T('Только чтение сообщений.') }),
+        state.detail ? h('p', { class: 'small muted', text: state.detail }) : null));
+    });
+  }
+
   function renderChatPlatforms() {
     var box = $('chat-platforms');
     if (!box || !S.chat) return;
@@ -1925,6 +1942,8 @@
         h('button', { class: 'small primary', text: T('Войти заново'), onclick: chatRelogin })) : null,
       !c.twitch.loggedIn ? h('div', { class: 'warnbox', style: 'margin:10px 0 0' }, T('Бот не вошёл в Twitch. '), goLink(T('Войти →'), 'settings', 'twitch')) : null,
       h('p', { class: 'small muted', style: 'margin:10px 0 0', text: T('Сообщения отправляются от вашего имени. Ссылки на YouTube и другие площадки бот в чат Twitch не отправляет — это запрещено правилами одновременной трансляции.') })));
+
+    appendReadOnlyPlatforms(box, c);
 
     // YouTube
     var yv = chatYoutubeView(c);
@@ -2015,11 +2034,11 @@
     }));
     modeSel.addEventListener('change', function () {
       var v = modeSel.value;
-      if (v === 'all' && !confirm(T('Показать общий чат (Twitch + YouTube) зрителям на экране стрима?\n\nЕсли вы стримите одновременно на Twitch и другие площадки, это нарушает правила Twitch: сначала придёт предупреждение, затем возможны санкции. Ответственность — на вас.'))) { modeSel.value = cur; return; }
+      if (v === 'all' && !confirm(T('Показать чат всех подключённых площадок зрителям на экране стрима?\n\nЕсли вы стримите одновременно на Twitch и другие площадки, это нарушает правила Twitch: сначала придёт предупреждение, затем возможны санкции. Ответственность — на вас.'))) { modeSel.value = cur; return; }
       saveSetting('chatOverlay', v).then(renderObs);
     });
     return [
-      srcCard('dock', T('Док чата'), T('по желанию'), 'st-chatdock', h('span', null, T('Чат Twitch и YouTube в одном окне OBS и поле для сообщения во все площадки. Площадки — в разделе '), goLink(T('«Чат» → «Площадки»'), 'chat', 'platforms'), '.'), [
+      srcCard('dock', T('Док чата'), T('по желанию'), 'st-chatdock', h('span', null, T('Сообщения со всех подключённых площадок в одном окне OBS. Отсюда можно писать в Twitch и YouTube. Площадки — в разделе '), goLink(T('«Чат» → «Площадки»'), 'chat', 'platforms'), '.'), [
         su.chatDockLoader ? copyField(fileUrl(su.chatDockLoader), T('Адрес скопирован')) : copyField(su.chatDockUrl, T('Адрес скопирован')),
         howTo(T('Как добавить'), h('div', null,
           h('ol', null,

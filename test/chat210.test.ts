@@ -22,6 +22,28 @@ const G_SECRET = 'GOCSPX-abcdefghijklmnop';
 const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => { while (cleanup.length) { try { await cleanup.pop()!(); } catch { /* */ } } });
 
+test('Kick and VK settings, independent buffers and read-only routing', async () => {
+  const { app, port } = await startApp(standardTwitch());
+  const status = app.chatStatus();
+  assert.equal(status.kick.enabled, false);
+  assert.equal(status.vk.enabled, false);
+  const saved = await api(port, 'POST', '/api/settings', {
+    kickChannel: 'https://kick.com/Example/', vkChannel: 'https://live.vkvideo.ru/another',
+  });
+  assert.equal(saved.status, 200);
+  assert.equal(app.chatStatus().kick.channel, 'example');
+  assert.equal(app.chatStatus().vk.channel, 'another');
+  assert.equal((await api(port, 'POST', '/api/settings', { kickChannel: 'https://other.invalid/example' })).status, 400);
+  for (const platform of ['kick', 'vk'] as const) {
+    app.chat.add({ platform, id: '1', user: 'Viewer', userId: '1', badges: [], color: '', text: '!test',
+      parts: [{ t: '!test' }], ts: Date.now(), kind: 'msg' });
+  }
+  assert.deepEqual(app.chat.list().map(m => m.platform), ['kick', 'vk']);
+  await api(port, 'POST', '/api/settings', { kickChannel: 'different' });
+  assert.deepEqual(app.chat.list().map(m => m.platform), ['vk']);
+  assert.equal((await api(port, 'POST', '/api/chat/send', { text: 'hello', kick: true, vk: true })).status, 400);
+});
+
 async function startApp(twitch: MockTwitch) {
   const dir = tmpDir();
   const store = new MemoryStore();

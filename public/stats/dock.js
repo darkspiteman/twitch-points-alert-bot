@@ -15,6 +15,19 @@
   function load(key) { try { return JSON.parse(localStorage.getItem(key) || '[]') || []; } catch (e) { return []; } }
   function save(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* */ } }
   var hidden = load('tab-stats-hidden');
+  var foldKey = 'tab-dock-collapsed';
+  var storedFolds = load(foldKey);
+  var collapsed = new Set(Array.isArray(storedFolds) ? storedFolds : []);
+  document.querySelectorAll('details[data-fold]').forEach(function (section) {
+    var id = section.dataset.fold;
+    section.open = !collapsed.has(id);
+    section.addEventListener('toggle', function () {
+      if (collapsed.has(id) === !section.open) return;
+      if (section.open) collapsed.delete(id);
+      else collapsed.add(id);
+      save(foldKey, Array.from(collapsed));
+    });
+  });
   var micIgnore = load('tab-stats-mic-ignore');
   var embed = new URLSearchParams(location.search).get('embed') === '1';
   if (embed) document.body.classList.add('embed');
@@ -182,8 +195,7 @@
     queueSig = sig;
     var head = document.getElementById('queue-head');
     while (head.firstChild) head.removeChild(head.firstChild);
-    var title = el('h2', null, t('queue') + (q.items.length ? ' · ' + q.items.length : ''));
-    head.appendChild(title);
+    document.getElementById('queue-title').textContent = t('queue') + (q.items.length ? ' · ' + q.items.length : '');
     if (q.paused) head.appendChild(el('span', 'q-paused', t('q_paused')));
     var tools = el('span', 'q-tools');
     if (data.tts) {
@@ -256,8 +268,9 @@
     var sig = JSON.stringify([list, S.lang()]);
     if (sig === countersSig) return;
     countersSig = sig;
+    box = document.getElementById('counters-body');
     while (box.firstChild) box.removeChild(box.firstChild);
-    box.appendChild(el('h2', null, t('counters')));
+    document.getElementById('counters-title').textContent = t('counters');
     if (!list.length) { box.appendChild(el('div', 'empty', t('countersEmpty'))); return; }
     var grid = el('div', 'counter-grid');
     list.forEach(function (c) {
@@ -392,10 +405,11 @@
     var sums = data.stats.summaries || [];
     var s = sums[0];
     box.hidden = hidden.indexOf('summary') >= 0 || isLive() || !s;
-    while (box.firstChild) box.removeChild(box.firstChild);
     if (box.hidden) return;
+    box = document.getElementById('summary-body');
+    while (box.firstChild) box.removeChild(box.firstChild);
     var p = sums[1] || null;
-    box.appendChild(el('h2', null, t('sumTitle') + ' · ' + dateText(s.startedAt) + ' · ' + S.duration(s.endedAt - s.startedAt)));
+    document.getElementById('summary-title').textContent = t('sumTitle') + ' · ' + dateText(s.startedAt) + ' · ' + S.duration(s.endedAt - s.startedAt);
     var grid = el('div', 'sum-grid');
     grid.appendChild(sumCell(t('sumViewers'), S.num(s.avgViewers), t('peak', [S.num(s.peakViewers)]), delta(s.avgViewers, p && p.avgViewers)));
     grid.appendChild(sumCell(t('followers'), '+' + S.num(s.followers), '', delta(s.followers, p && p.followers)));
@@ -489,6 +503,7 @@
   function render() {
     if (!data) return;
     document.documentElement.lang = S.lang();
+    document.getElementById('tiles-title').textContent = t('tiles');
     renderTop();
     renderMic();
     renderNotes();

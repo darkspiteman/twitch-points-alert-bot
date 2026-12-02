@@ -17,27 +17,37 @@
 <div id="tiles-menu" class="menu" hidden></div>
 <div id="mic" class="mic" hidden></div>
 <div id="notes"></div>
-<section id="held" class="list held" hidden>
-  <h2 id="held-title"></h2>
+<details data-fold="held" id="held" class="list held" open hidden>
+  <summary id="held-title"></summary>
   <ul id="held-list"></ul>
-</section>
+</details>
+<details data-fold="tiles" open>
+<summary id="tiles-title"></summary>
 <main id="tiles" class="tiles"></main>
-<section id="counters" class="list counters" hidden></section>
-<section id="summary" class="summary" hidden></section>
-<section id="queue" class="list queue" hidden>
+</details>
+<details data-fold="counters" id="counters" class="list counters" open hidden>
+  <summary id="counters-title"></summary>
+  <div id="counters-body"></div>
+</details>
+<details data-fold="summary" id="summary" class="summary" open hidden>
+  <summary id="summary-title"></summary>
+  <div id="summary-body"></div>
+</details>
+<details data-fold="queue" id="queue" class="list queue" open hidden>
+  <summary id="queue-title"></summary>
   <div id="queue-head" class="queue-head"></div>
   <ul id="queue-list"></ul>
-</section>
+</details>
 <section class="lists">
-  <div id="feed-box" class="list">
-    <h2 id="feed-title"></h2>
+  <details data-fold="feed" id="feed-box" class="list" open>
+    <summary id="feed-title"></summary>
     <ul id="feed"></ul>
-  </div>
-  <div id="chat-box" class="list">
-    <h2 id="chat-title"></h2>
+  </details>
+  <details data-fold="chat" id="chat-box" class="list" open>
+    <summary id="chat-title"></summary>
     <ul id="chat" class="chat"></ul>
     <div id="chat-note" class="chat-note" hidden></div>
-  </div>
+  </details>
 </section>
 <div id="toast" class="toast" hidden></div>
 <div id="conn" class="conn" hidden></div>

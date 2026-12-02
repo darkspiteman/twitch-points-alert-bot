@@ -174,6 +174,14 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
       if (ok.youtubeClientSecret !== undefined) app.journal('info', 'settings', ok.youtubeClientSecret ? 'Client secret Google сохранён.' : 'Client secret Google удалён.');
     }
     if (ok.chatYoutube !== undefined || ok.chatTwitch !== undefined) { app.youtube.kick(); app.pushChatStatus(); }
+    for (const [platform, flag, channel, reader] of [
+      ['kick', 'chatKick', 'kickChannel', app.kickChat], ['vk', 'chatVk', 'vkChannel', app.vkLiveChat],
+    ] as const) {
+      if (ok[flag] === undefined && ok[channel] === undefined) continue;
+      if ((ok[channel] !== undefined && ok[channel] !== before[channel]) || ok[flag] === false) app.chat.clear(platform);
+      reader.kick();
+      app.pushChatStatus();
+    }
     if (Object.keys(ok).some((k) => k.startsWith('chatOverlay')) || ok.language !== undefined || ok.panelTheme !== undefined) app.refreshChatPages();
     if (ok.chatOverlay === 'all' && before.chatOverlay !== 'all') app.journal('warn', 'chat', 'Включён общий чат на экране стрима: при одновременной трансляции на Twitch и другие площадки это нарушает правила Twitch');
     if (ok.klipyApiKey !== undefined || ok.freesoundApiKey !== undefined) {

@@ -73,6 +73,9 @@ header { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .tile.h-bad .spark-line { stroke: var(--bad); }
 
 .lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; margin-top: 10px; }
+[data-fold] > summary { cursor: pointer; color: var(--muted); font-weight: 600; padding: 3px 2px; }
+[data-fold] > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.held > summary { color: var(--warn); }
 .list h2 { margin: 0 0 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
 .list ul { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow-y: auto; background: var(--tile); border-radius: 8px; }
 .list li { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid rgba(255, 255, 255, .05); min-width: 0; }
