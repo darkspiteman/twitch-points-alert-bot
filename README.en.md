@@ -14,6 +14,8 @@ Enable and start Replay Buffer in OBS Studio. Use **Moment!** in the dock or rem
 
 ### Phone remote over Wi-Fi
 
+Open **Chat** on the phone to read the latest 50 messages from connected platforms. Select Twitch or YouTube to reply. Kick and VK Video Live support reading.
+
 Connect the phone and computer to the same home router. Enable Wi-Fi under the phone remote settings on the computer and scan the QR code. Use the remote to save a moment, trigger an OBS action or manage the alert queue. Revoke a device or turn off the remote from the computer. Management settings stay on the computer.
 
 ## Language

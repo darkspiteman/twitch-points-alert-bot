@@ -221,9 +221,26 @@ export class RemoteLan {
     if (!dev) { this.authFailed(ip); throw new HttpError(401, 'Ссылка пульта недействительна или отключена'); }
 
 
-    if (method === 'POST') await readSmallBody(req);
+    const body = method === 'POST' ? await readSmallBody(req) : null;
     if (!this.app.remote.wifiOn || !this.app.remote.authenticate(m[1], ip)) throw new HttpError(401, 'Ссылка пульта недействительна или отключена');
     const a = this.app;
+    if (method === 'GET' && sub === 'chat') {
+      res.setHeader('Cache-Control', 'no-store');
+      const messages = a.chat.list().slice(-50).map(({ platform, id, user, text }) => ({ platform, id, name: user, text }));
+      reply(res, 200, { messages });
+      return;
+    }
+    if (method === 'POST' && sub === 'chat/send') {
+      let payload;
+      try { payload = JSON.parse(body!.toString('utf8')); }
+      catch { throw new HttpError(400, 'Пустое сообщение'); }
+      if (typeof payload?.text !== 'string') throw new HttpError(400, 'Пустое сообщение');
+      try {
+        const result = await a.sendChat(payload.text, { twitch: payload.twitch === true, youtube: payload.youtube === true });
+        reply(res, 200, { results: result.results.map(r => r.error ? { ...r, error: tr(r.error, a.lang) } : r) });
+      } catch (e) { throw new HttpError(400, (e as Error).message); }
+      return;
+    }
     if (method === 'GET' && sub === 'state') {
       const actions = a.actions.all().filter(x => x.enabled && x.button).map(x => ({ id: x.id, name: x.name }));
       reply(res, 200, { lang: a.lang, paused: a.queue.snapshot().paused, count: a.queue.length, actions });

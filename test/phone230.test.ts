@@ -21,6 +21,11 @@ test('phone commands, pairing, revocation and isolation from desktop management'
   let triggered = '';
   const remote = new RemoteStore({ load: () => saved, save: value => { saved = value; } });
   const app = { remote, opts: { remotePort: 0 }, lang: 'en', journal() {}, pushRemote() {},
+    chat: { list: () => Array.from({ length: 51 }, (_, i) => ({ id: String(i), platform: 'kick', user: 'Viewer', text: 'Hello', userId: 'private' })) },
+    sendChat: async (text: string, to: { twitch: boolean; youtube: boolean }) => {
+      assert.equal(text, 'Reply'); assert.deepEqual(to, { twitch: true, youtube: false });
+      return { results: [{ platform: 'twitch', ok: true }] };
+    },
     actions: { all: () => [{ id: 'visible', enabled: true, button: true, name: 'A' }, { id: 'hidden', enabled: true, button: false }],
       trigger(id: string) { triggered = id; return { ok: true }; } },
     queue: { setPaused(value: boolean) { paused = value; }, snapshot: () => ({ paused }), length: 0 },
@@ -42,6 +47,13 @@ test('phone commands, pairing, revocation and isolation from desktop management'
     assert.equal((await get(path, method)).status, method === 'POST' ? 405 : 404);
   }
   assert.equal((await get('/r/api/state','GET','wrong')).status, 401);
+  assert.equal((await get('/r/api/chat','GET','wrong')).status, 401);
+  const { messages } = await (await get('/r/api/chat')).json() as { messages: unknown[] };
+  assert.equal(messages.length, 50);
+  assert.deepEqual(messages[0], { id: '1', platform: 'kick', name: 'Viewer', text: 'Hello' });
+  const send = (body: string) => fetch(base + '/r/api/chat/send', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'x-tab-request': '1' }, body });
+  assert.equal((await send('{}')).status, 400);
+  assert.deepEqual(await (await send(JSON.stringify({ text: 'Reply', twitch: true }))).json(), { results: [{ platform: 'twitch', ok: true }] });
   assert.equal((await get('/r/api/state','GET',token,{ origin: 'https://other.invalid' })).status, 403);
   const state = await (await get('/r/api/state')).json() as { actions: unknown[] };
   assert.deepEqual(state.actions, [{ id: 'visible', name: 'A' }]);
@@ -55,6 +67,7 @@ test('phone commands, pairing, revocation and isolation from desktop management'
   const replacement = remote.createDevice('owner');
   assert.equal((await get('/r/api/state')).status, 401);
   remote.revokeDevice(replacement.device.id);
+  assert.equal((await send('{"text":"Reply","twitch":true}')).status, 401);
   assert.equal((await get('/r/api/state','GET',replacement.token)).status, 401);
   adapters = [];
   await lan.apply();
