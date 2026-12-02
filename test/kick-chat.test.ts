@@ -10,6 +10,16 @@ test('Kick maps public messages and rejects incomplete deliveries', () => {
   assert.equal(kickMessage({ ...payload, sender: null }), undefined);
 });
 
+test('Kick preserves text around repeated emotes and leaves malformed tokens readable', () => {
+  const token = '[emote:1730752:emojiAngel]';
+  const malformed = '[emote:../bad:name] [emote:123:] [emote:1:unfinished';
+  const content = '🙂 ' + token + token + ' ' + malformed;
+  const message = kickMessage({ id: 'm', content, sender: { username: 'viewer', id: 12 } });
+  const angel = { t: 'emojiAngel', e: 'https://files.kick.com/emotes/1730752/fullsize' };
+  assert.deepEqual(message?.parts, [{ t: '🙂 ' }, angel, angel, { t: ' ' + malformed }]);
+  assert.equal(message?.text, '🙂 emojiAngelemojiAngel ' + malformed);
+});
+
 test('Kick cancels stale lookups and pending retries on settings changes', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const calls: string[] = [];

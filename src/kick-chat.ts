@@ -134,9 +134,18 @@ export function kickMessage(data: any): ChatMessage | undefined {
   const identity = data.sender.identity;
   const badges = Array.isArray(identity?.badges) ? identity.badges.flatMap((b: { type?: string }) =>
     b && ['broadcaster', 'moderator', 'vip', 'subscriber'].includes(b.type ?? '') ? [b.type] : []) : [];
+  const content: string = data.content;
+  const parts: ChatMessage['parts'] = [];
+  let end = 0;
+  for (const match of content.matchAll(/\[emote:([0-9]+):([^\s:\[\]]+)\]/g)) {
+    if (match.index > end) parts.push({ t: content.slice(end, match.index) });
+    parts.push({ t: match[2], e: `https://files.kick.com/emotes/${match[1]}/fullsize` });
+    end = match.index + match[0].length;
+  }
+  if (end < content.length || !parts.length) parts.push({ t: content.slice(end) });
   return {
     id: data.id, platform: 'kick', userId: String(data.sender.id), user: data.sender.username,
     badges, color: /^#[0-9a-f]{6}$/i.test(identity?.color) ? identity.color : '',
-    parts: [{ t: data.content }], text: data.content, kind: 'msg', ts: Date.parse(data.created_at) || Date.now(),
+    parts, text: parts.map(part => part.t).join(''), kind: 'msg', ts: Date.parse(data.created_at) || Date.now(),
   };
 }

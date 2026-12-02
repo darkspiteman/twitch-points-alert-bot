@@ -25,16 +25,16 @@ function openDock(storage: Map<string, string>) {
 test('dock disclosure controls restore independent choices after reopening', () => {
   const storage = new Map([['tab-dock-collapsed', '{}']]);
   const sections = openDock(storage);
-  assert.deepEqual(sections.map(s => s.dataset.fold), ['held', 'tiles', 'counters', 'summary', 'queue', 'feed', 'chat']);
+  assert.deepEqual(sections.map(s => s.dataset.fold), ['held', 'tiles', 'moments', 'actions', 'counters', 'summary', 'queue', 'feed', 'chat']);
   assert.ok(sections.every(s => s.open));
-  for (const section of sections.slice(-2)) {
+  for (const section of sections.filter(s => ['actions', 'feed', 'chat'].includes(s.dataset.fold))) {
     section.open = false;
     section.dispatchEvent(new Event('toggle'));
   }
   const reopened = openDock(storage);
-  assert.deepEqual(reopened.filter(s => !s.open).map(s => s.dataset.fold), ['feed', 'chat']);
+  assert.deepEqual(reopened.filter(s => !s.open).map(s => s.dataset.fold), ['actions', 'feed', 'chat']);
   const feed = reopened.find(s => s.dataset.fold === 'feed')!;
   feed.open = true;
   feed.dispatchEvent(new Event('toggle'));
-  assert.deepEqual(openDock(storage).filter(s => !s.open).map(s => s.dataset.fold), ['chat']);
+  assert.deepEqual(openDock(storage).filter(s => !s.open).map(s => s.dataset.fold), ['actions', 'chat']);
 });

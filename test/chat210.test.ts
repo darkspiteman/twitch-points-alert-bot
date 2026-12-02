@@ -22,7 +22,7 @@ const G_SECRET = 'GOCSPX-abcdefghijklmnop';
 const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => { while (cleanup.length) { try { await cleanup.pop()!(); } catch { /* */ } } });
 
-test('Kick and VK settings, independent buffers and read-only routing', async () => {
+test('Kick and VK settings, independent buffers and read-only routing', async t => {
   const { app, port } = await startApp(standardTwitch());
   const status = app.chatStatus();
   assert.equal(status.kick.enabled, false);
@@ -34,10 +34,14 @@ test('Kick and VK settings, independent buffers and read-only routing', async ()
   assert.equal(app.chatStatus().kick.channel, 'example');
   assert.equal(app.chatStatus().vk.channel, 'another');
   assert.equal((await api(port, 'POST', '/api/settings', { kickChannel: 'https://other.invalid/example' })).status, 400);
+  const actions = t.mock.method(app.actions, 'onChat', () => {});
+  const moments = t.mock.method(app.moments, 'onChat', () => {});
   for (const platform of ['kick', 'vk'] as const) {
     app.chat.add({ platform, id: '1', user: 'Viewer', userId: '1', badges: [], color: '', text: '!test',
       parts: [{ t: '!test' }], ts: Date.now(), kind: 'msg' });
   }
+  assert.equal(actions.mock.callCount(), 0);
+  assert.equal(moments.mock.callCount(), 0);
   assert.deepEqual(app.chat.list().map(m => m.platform), ['kick', 'vk']);
   await api(port, 'POST', '/api/settings', { kickChannel: 'different' });
   assert.deepEqual(app.chat.list().map(m => m.platform), ['vk']);

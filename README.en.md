@@ -8,6 +8,14 @@ in your streaming app. No cloud services, no paid hosting.
 
 ---
 
+## Highlights, shorts and OBS actions
+
+Enable and start Replay Buffer in OBS Studio. Use **Moment!** in the dock or remote to capture the last seconds. OBS controls replay length and quality. In **Moments**, choose the clip range and portrait layout, preview it and export an MP4 with FFmpeg. Use **Actions** to group scene, source and audio changes. Try an action before assigning it to a Twitch reward.
+
+### Phone remote over Wi-Fi
+
+Connect the phone and computer to the same home router. Enable Wi-Fi under the phone remote settings on the computer and scan the QR code. Use the remote to save a moment, trigger an OBS action or manage the alert queue. Revoke a device or turn off the remote from the computer. Management settings stay on the computer.
+
 ## Language
 
 The panel starts in your browser's language. Switch any time with **RU / EN** at the top of the left sidebar

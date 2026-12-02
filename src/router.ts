@@ -34,6 +34,14 @@ export interface RouterDeps {
   helix: () => HelixClient | null;
   broadcasterId: () => string | null;
   journal: (level: 'info' | 'warn' | 'error', type: string, message: string) => void;
+  /** 2.2.0: действия в OBS, привязанные к наградам. */
+  actions?: RewardActions;
+}
+
+/** Что роутеру нужно от действий (src/actions.ts). */
+export interface RewardActions {
+  forReward(rewardId: string): { id: string; when: 'now' | 'after'; name: string } | null;
+  trigger(id: string, ctx: { source: 'reward' | 'test'; by: string; input?: string; reward?: string }): { ok: true; queued: boolean } | { ok: false; error: string };
 }
 
 /**
@@ -56,7 +64,26 @@ export class RedemptionRouter extends EventEmitter {
     super();
     this.d = deps;
     deps.queue.on('finished', (e: { item: PlayItem; result: ItemResult; message: string }) => this.onFinished(e));
-    deps.queue.on('started', (item: PlayItem) => { if (item.redemptionId) deps.db.setRedemptionStatus(item.redemptionId, 'playing'); });
+    deps.queue.on('started', (item: PlayItem) => {
+      if (item.redemptionId) deps.db.setRedemptionStatus(item.redemptionId, 'playing');
+      this.runAction(item, 'now');
+    });
+  }
+
+  /** Действие награды: вместе с оповещением (now — когда оно началось) или после него (after). */
+  private runAction(item: PlayItem, when: 'now' | 'after'): void {
+    if (item.source !== 'test' && this.d.db.getSettings().mode === 'observe') return;
+    const a = item.rewardId ? this.d.actions?.forReward(item.rewardId) : null;
+    if (!a || a.when !== when) return;
+    const r = this.d.actions!.trigger(a.id, { source: item.source === 'test' ? 'test' : 'reward', by: item.userName, input: item.userInput, reward: item.rewardTitle });
+    if (!r.ok) this.d.journal('warn', 'action', `«${item.rewardTitle}» от ${item.userName}: ${r.error}`);
+  }
+
+  /** Награда без звука и видео, но с действием: только действие. */
+  private actionOnly(reward: RewardRow, ctx: { by: string; input: string; test: boolean }): { ok: true; queued: boolean } | { ok: false; error: string } | null {
+    const a = this.d.actions?.forReward(reward.id);
+    if (!a) return null;
+    return this.d.actions!.trigger(a.id, { source: ctx.test ? 'test' : 'reward', by: ctx.by, input: ctx.input, reward: reward.title });
   }
 
   /** Сообщение EventSub типа notification. */
@@ -124,6 +151,21 @@ export class RedemptionRouter extends EventEmitter {
     }
 
     const built = this.buildItem(reward, { id: ev.id, userName: who, userInput: ev.user_input ?? '', source });
+    if ('error' in built && built.noContent) {
+      const r = this.actionOnly(reward, { by: who, input: ev.user_input ?? '', test: false });
+      if (r) {
+        if (!r.ok) {
+          set('failed', r.error);
+          this.d.journal('warn', 'action', `«${reward.title}» от ${who}: ${r.error}`);
+          this.maybeCancel(reward, ev.id);
+          return 'failed';
+        }
+        set('done', r.queued ? 'Действие ждёт очереди' : 'Действие запущено');
+        this.d.journal('info', 'redemption', r.queued ? `«${reward.title}» от ${who} — действие ждёт очереди` : `«${reward.title}» от ${who} — действие`);
+        this.maybeFulfill(reward, ev.id);
+        return 'queued';
+      }
+    }
     if ('error' in built) {
       set('failed', built.error);
       this.d.journal('error', 'media', `«${reward.title}»: ${built.error}`);
@@ -175,6 +217,13 @@ export class RedemptionRouter extends EventEmitter {
     const reward = this.d.db.getReward(rewardId);
     if (!reward) return { ok: false, error: 'Награда не найдена' };
     const built = this.buildItem(reward, { id: `test-${crypto.randomUUID()}`, userName: this.t('Тест'), userInput: '', source: 'test' });
+    if ('error' in built && built.noContent) {
+      const r = this.actionOnly(reward, { by: this.t('Тест'), input: '', test: true });
+      if (r) {
+        if (r.ok) this.d.journal('info', 'test', `Тест: «${reward.title}» (действие)`);
+        return r.ok ? { ok: true } : { ok: false, error: r.error };
+      }
+    }
     if ('error' in built) return { ok: false, error: built.error };
     built.item.redemptionId = null;
     const r = this.d.queue.enqueue(built.item);
@@ -215,7 +264,7 @@ export class RedemptionRouter extends EventEmitter {
     return { id: m.id, url: `/media/${m.id}`, kind: m.kind, mime: m.mime };
   }
 
-  private buildItem(reward: RewardRow, ctx: { id: string; userName: string; userInput: string; source: PlayItem['source'] }): { item: PlayItem } | { error: string } {
+  private buildItem(reward: RewardRow, ctx: { id: string; userName: string; userInput: string; source: PlayItem['source'] }): { item: PlayItem } | { error: string; noContent?: boolean } {
     const s = this.d.db.getSettings();
     // Озвучка текста зрителя (у теста — пример текста).
     const input = ctx.userInput.trim() || (ctx.source === 'test' ? this.t('Это проверка озвучки текста зрителя') : '');
@@ -225,7 +274,7 @@ export class RedemptionRouter extends EventEmitter {
       : null;
     const speech = prep?.text ?? '';
     const noMedia = !reward.media_id && !reward.video_id && !reward.sound_id;
-    if (noMedia && !speech) return { error: reward.tts === 1 ? (s.ttsEnabled ? 'Зритель не написал текст для озвучки, а медиафайл для награды не выбран' : 'Озвучка выключена, а медиафайл для награды не выбран') : 'Для награды не выбран медиафайл' };
+    if (noMedia && !speech) return { noContent: true, error: reward.tts === 1 ? (s.ttsEnabled ? 'Зритель не написал текст для озвучки, а медиафайл для награды не выбран' : 'Озвучка выключена, а медиафайл для награды не выбран') : 'Для награды не выбран медиафайл' };
     const load = (id: string | null, label: string): { ref: MediaRef | null; err: string | null } => {
       if (!id) return { ref: null, err: null };
       const m = this.d.db.getMedia(id);
@@ -278,6 +327,8 @@ export class RedemptionRouter extends EventEmitter {
 
   private onFinished(e: { item: PlayItem; result: ItemResult; message: string }): void {
     const { item, result, message } = e;
+    if (result === 'done') this.runAction(item, 'after');
+
     if (result === 'failed') {
       this.d.journal('error', 'playback', `«${item.rewardTitle}»: ${message}`);
       const m = item.visual ?? item.audio;

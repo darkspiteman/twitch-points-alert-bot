@@ -21,7 +21,8 @@ export function safeEntryName(raw: string): string | null {
   return parts.join('/');
 }
 
-export function readZip(buf: Buffer, limits: { maxEntries?: number; maxTotalBytes?: number } = {}): ZipEntry[] {
+/** want — распаковывать только эти файлы (остальные пропускаются без распаковки и в лимит не входят). */
+export function readZip(buf: Buffer, limits: { maxEntries?: number; maxTotalBytes?: number; want?: (name: string) => boolean } = {}): ZipEntry[] {
   const maxEntries = limits.maxEntries ?? 5000;
   const maxTotal = limits.maxTotalBytes ?? 200 * 1024 * 1024;
   let eocd = -1;
@@ -52,6 +53,7 @@ export function readZip(buf: Buffer, limits: { maxEntries?: number; maxTotalByte
     if (rawName.endsWith('/')) continue; // папка
     const name = safeEntryName(rawName);
     if (!name) throw new ZipError(`Недопустимый путь в архиве: ${rawName.slice(0, 100)}`);
+    if (limits.want && !limits.want(name)) continue;
     total += usize;
     if (total > maxTotal) throw new ZipError('Архив слишком большой после распаковки');
     if (loc + 30 > buf.length || buf.readUInt32LE(loc) !== SIG_LOC) throw new ZipError('Архив повреждён: неверный заголовок файла');

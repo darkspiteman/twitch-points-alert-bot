@@ -110,6 +110,7 @@
         img.className = 'emote';
         img.alt = p.t;
         img.title = p.t;
+        img.addEventListener('error', function () { img.replaceWith(document.createTextNode(p.t)); }, { once: true });
         img.src = p.e;
         txt.appendChild(img);
       } else txt.appendChild(document.createTextNode(p.t));

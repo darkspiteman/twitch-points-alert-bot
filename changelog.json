@@ -1,5 +1,21 @@
 [
   {
+    "version": "2.3.0",
+    "date": "2026-12-03",
+    "changes": [
+      "Кнопка «Момент!» сохраняет яркий момент эфира. Если включён буфер повтора OBS, бот добавит видео. Из повтора можно собрать вертикальный шортс.",
+      "Действия в OBS объединяют смену сцены, видимость источников, звук и другие шаги в одну команду. Запускайте их из панели, дока или наград Twitch.",
+      "Пульт с телефона работает в домашней сети. Включите его на компьютере, откройте ссылку по QR-коду и используйте «Момент!», действия OBS и управление очередью. По умолчанию пульт выключен.",
+      "В общем чате, доке и оверлее OBS смайлики Kick и VK Видео Live отображаются картинками, в том числе в сообщениях без текста."
+    ],
+    "changes_en": [
+      "Mark stream highlights with the Moment button. When OBS Replay Buffer is active, the bot saves the video and can turn it into a vertical short.",
+      "OBS actions combine scene changes, source visibility, audio and other steps. Trigger them from the dashboard, dock or a Twitch reward.",
+      "The optional phone remote works on your home network. Enable it on your computer, scan the QR code and use moments, OBS actions and queue controls. It is off by default.",
+      "Kick and VK Video Live emotes now appear as images in combined chat, the OBS chat dock and the chat overlay, including emote-only messages."
+    ]
+  },
+  {
     "version": "2.2.0",
     "date": "2026-12-03",
     "changes": [

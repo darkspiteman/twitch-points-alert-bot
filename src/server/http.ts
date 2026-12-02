@@ -15,7 +15,7 @@ import crypto from 'node:crypto';
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json; charset=utf-8', '.woff2': 'font/woff2', '.wav': 'audio/wav',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon', '.json': 'application/json; charset=utf-8', '.woff2': 'font/woff2', '.wav': 'audio/wav', '.mp3': 'audio/mpeg',
 };
 
 export class HttpError extends Error {
@@ -64,6 +64,8 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
     overlayUrl: `http://127.0.0.1:${app.port}/overlay`,
     overlayLoader: app.loaderPath,
     chat: app.chatStatus(),
+    actions: app.actionsView(),
+    moments: app.momentsView(),
   }));
 
   // Статистика стрима: снимок и всё для настройки дока и overlay.
@@ -429,6 +431,21 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
     if (!r.ok) throw new HttpError(400, r.error ?? 'Ошибка теста');
     return r;
   });
+  add('GET', '/api/remote', async () => { await app.remoteLan.refreshAddresses(); return app.remoteView(); });
+  add('PUT', '/api/remote', async (_q, _r, _p, body) => {
+    try { return await app.setRemoteConfig((body ?? {}) as Record<string, unknown>); }
+    catch (e) { throw new HttpError(400, (e as Error).message); }
+  });
+  add('POST', '/api/remote/link', async (_q, _r, _p, body) => {
+    const b = (body ?? {}) as Record<string, unknown>;
+    if (b.role !== undefined && b.role !== 'owner') throw new HttpError(400, 'Неизвестная роль');
+    try { return await app.remoteLink('owner', typeof b.name === 'string' ? b.name : undefined, typeof b.ip === 'string' ? b.ip : undefined); }
+    catch (e) { throw new HttpError(400, (e as Error).message); }
+  });
+  add('POST', '/api/remote/devices/:id/revoke', (_q, _r, p) => {
+    if (!app.remote.revokeDevice(p.id)) throw new HttpError(404, 'Устройство не найдено');
+    return app.remoteView();
+  });
   add('POST', '/api/queue/skip', () => ({ skipped: app.queue.skip() }));
   add('POST', '/api/queue/clear', () => ({ cleared: app.queue.clear() }));
   add('POST', '/api/queue/pause', () => { app.queue.setPaused(true); return { ok: true }; });
@@ -453,6 +470,53 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
     const removed = app.counters.remove(p.id);
     app.countersChanged();
     return { removed };
+  });
+
+  // ---------------- Моменты и шортсы (2.3.0) ----------------
+  add('GET', '/api/moments', () => app.momentsView());
+  add('GET', '/api/moments/replay', async () => app.moments.replayStatus());
+  add('POST', '/api/moments/mark', () => { try { return app.moments.mark('manual', '', ''); } catch (e) { throw new HttpError(400, (e as Error).message); } });
+  add('POST', '/api/moments/config', (_q, _r, _p, body) => { try { return app.moments.setConfig(body); } catch (e) { throw new HttpError(400, (e as Error).message); } });
+  add('POST', '/api/moments/:id/delete', (_q, _r, p, body) => ({ removed: app.moments.remove(p.id, Boolean((body as { file?: unknown } | null)?.file)) }));
+  add('POST', '/api/moments/:id/preview', async (_q, _r, p, body) => {
+    try { return { url: await app.moments.preview(p.id, body) }; } catch (e) { throw new HttpError(400, (e as Error).message); }
+  });
+  add('POST', '/api/moments/:id/short', (_q, _r, p, body) => { try { app.moments.make(p.id, body); return { ok: true }; } catch (e) { throw new HttpError(400, (e as Error).message); } });
+  add('POST', '/api/shorts/:id/delete', (_q, _r, p) => ({ removed: app.moments.removeShort(p.id) }));
+  add('POST', '/api/moments/:id/transcribe', async (_q, _r, p, body) => {
+    try { return { subs: await app.moments.transcribe(p.id, body) }; } catch (e) { throw new HttpError(400, (e as Error).message); }
+  });
+  add('POST', '/api/whisper/install', () => { app.whisper.install(); return app.whisper.status(); });
+  add('POST', '/api/whisper/remove', () => { try { app.whisper.remove(); return app.whisper.status(); } catch (e) { throw new HttpError(400, (e as Error).message); } });
+  add('POST', '/api/ffmpeg/install', () => { app.ffmpeg.install(); return app.ffmpeg.status(); });
+  add('POST', '/api/ffmpeg/remove', () => { try { app.ffmpeg.remove(); return app.ffmpeg.status(); } catch (e) { throw new HttpError(400, (e as Error).message); } });
+
+  // ---------------- Действия в OBS (2.2.0) ----------------
+  const bad = (e: unknown) => new HttpError(400, (e as Error).message);
+  add('GET', '/api/actions', () => app.actionsView());
+  // Сцены, источники и фильтры OBS. Пока открыта страница «Действия», бот держит связь с OBS.
+  add('GET', '/api/actions/obs', async () => {
+    app.wantObsFor(120_000);
+    try { return { ok: true, inventory: await app.obsInventory() }; } catch (e) { return { ok: false, error: (e as Error).message }; }
+  });
+  add('POST', '/api/actions', (_q, _r, _p, body) => { try { return app.actions.create(body); } catch (e) { throw bad(e); } });
+  add('POST', '/api/actions/:id', (_q, _r, p, body) => { try { return app.actions.update(p.id, body); } catch (e) { throw bad(e); } });
+  add('POST', '/api/actions/:id/delete', (_q, _r, p) => ({ removed: app.actions.remove(p.id) }));
+  add('POST', '/api/actions/:id/run', (_q, _r, p, body) => {
+    const test = Boolean((body as { test?: unknown } | null)?.test);
+    const r = app.actions.trigger(p.id, { source: test ? 'test' : 'button', by: test ? 'тест' : 'кнопка' });
+    if (!r.ok) throw new HttpError(400, r.error);
+    return r;
+  });
+  add('POST', '/api/action-runs/stop-all', async () => ({ stopped: await app.actions.stopAll() }));
+  add('POST', '/api/action-runs/:id/stop', (_q, _r, p) => ({ stopped: app.actions.stop(p.id) }));
+  add('POST', '/api/action-safety', (_q, _r, _p, body) => { try { return app.actions.setSafety(body); } catch (e) { throw bad(e); } });
+  add('POST', '/api/rewards/:id/action', (_q, _r, p, body) => {
+    const b = (body ?? {}) as { actionId?: unknown; when?: unknown };
+    if (!app.db.getReward(p.id)) throw new HttpError(404, 'Награда не найдена');
+    const id = b.actionId ? String(b.actionId) : null;
+    try { app.actions.setRewardAction(p.id, id, b.when === 'now' ? 'now' : b.when === 'after' ? 'after' : undefined); } catch (e) { throw bad(e); }
+    return { ok: true };
   });
 
   // ---------------- Итоги в Telegram (1.9.0) ----------------
@@ -512,8 +576,8 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
   add('POST', '/api/obs/launch', () => launchObs(app));
   add('POST', '/api/open-folder', (_q, _r, _p, body) => {
     const which = String((body as { which?: string } | null)?.which ?? '');
-    const dirs: Record<string, string> = { logs: app.opts.paths.logDir, media: app.opts.paths.mediaDir, backups: app.opts.paths.backupDir, data: app.opts.paths.dataDir, botbackups: backupDir(app.opts.paths.dataDir) };
-    if (which === 'botbackups') fs.mkdirSync(dirs.botbackups, { recursive: true });
+    const dirs: Record<string, string> = { logs: app.opts.paths.logDir, media: app.opts.paths.mediaDir, backups: app.opts.paths.backupDir, data: app.opts.paths.dataDir, botbackups: backupDir(app.opts.paths.dataDir), shorts: app.moments.dirShorts };
+    if (which === 'botbackups' || which === 'shorts') fs.mkdirSync(dirs[which], { recursive: true });
     const dir = dirs[which];
     if (!dir) throw new HttpError(400, 'Неизвестная папка');
     spawn('explorer.exe', [dir], { detached: true, stdio: 'ignore' }).unref();
@@ -568,6 +632,7 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
       if (url.pathname.startsWith('/panel/')) return serveStatic(res, path.join(PUBLIC_DIR, 'panel'), url.pathname.slice('/panel/'.length) || 'index.html', req);
       if (url.pathname.startsWith('/media/')) return serveMedia(app, req, res, url.pathname.slice('/media/'.length));
       if (url.pathname.startsWith('/tts/')) return serveTts(app, res, url.pathname.slice('/tts/'.length));
+      if (url.pathname.startsWith('/moments/') || url.pathname.startsWith('/shorts/')) return serveMoment(app, req, res, url.pathname);
       if (url.pathname === '/favicon.ico') return serveStatic(res, path.join(PUBLIC_DIR, 'panel'), 'icon.svg', req);
       throw new HttpError(404, 'Страница не найдена');
     } catch (e) {
@@ -604,7 +669,7 @@ function setSecurityHeaders(res: ServerResponse, port: number): void {
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.setHeader('Content-Security-Policy', [
-    "default-src 'self'", "script-src 'self'", "style-src 'self'", "img-src 'self' data: blob: https://static-cdn.jtvnw.net https://*.klipy.com https://cdn.freesound.org",
+    "default-src 'self'", "script-src 'self'", "style-src 'self'", "img-src 'self' data: blob: https://static-cdn.jtvnw.net https://images.live.vkvideo.ru/smile/ https://files.kick.com/emotes/ https://*.klipy.com https://cdn.freesound.org",
     // Онлайн-мемы Klipy по правилам сервиса загружаются напрямую с его серверов; превью звуков — с Freesound.
     "media-src 'self' blob: https://*.klipy.com https://cdn.freesound.org", `connect-src 'self' ws://127.0.0.1:${port} ws://localhost:${port}`, "object-src 'none'", "base-uri 'none'", "frame-ancestors 'self'", "form-action 'none'",
   ].join('; '));
@@ -661,7 +726,7 @@ export function resolveSafe(root: string, rel: string): string | null {
   return full;
 }
 
-function serveStatic(res: ServerResponse, root: string, rel: string, req: IncomingMessage): void {
+export function serveStatic(res: ServerResponse, root: string, rel: string, req: IncomingMessage): void {
   const full = resolveSafe(root, rel);
   if (!full || !fs.existsSync(full) || !fs.statSync(full).isFile()) throw new HttpError(404, 'Файл не найден');
   const type = MIME[path.extname(full).toLowerCase()] ?? 'application/octet-stream';
@@ -678,8 +743,45 @@ function serveMedia(app: App, req: IncomingMessage, res: ServerResponse, idRaw: 
   if (!row) throw new HttpError(404, 'Файл не найден');
   const file = app.media.filePath(row);
   if (!file || !fs.existsSync(file)) throw new HttpError(404, 'Файл отсутствует на диске');
+  sendRanged(req, res, file, row.mime);
+}
+
+/**
+ * 2.3.0: видео и кадр момента, шортсы, кадр-превью. Только файлы, которые записаны у бота
+ * (путь к видео сохранил OBS по команде бота; имена шортсов задаёт бот) — по пути из адреса ничего не открывается.
+ */
+function serveMoment(app: App, req: IncomingMessage, res: ServerResponse, pathname: string): void {
+  let m: RegExpExecArray | null;
+  const VIDEO_MIME: Record<string, string> = { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska', '.webm': 'video/webm', '.flv': 'video/x-flv', '.ts': 'video/mp2t' };
+  if ((m = /^\/moments\/([0-9a-f]{8})\/video$/.exec(pathname))) {
+    const mo = app.moments.get(m[1]);
+    if (!mo || mo.videoState !== 'ok' || !mo.video || !fs.existsSync(mo.video)) throw new HttpError(404, 'Файл не найден');
+    return sendRanged(req, res, mo.video, VIDEO_MIME[path.extname(mo.video).toLowerCase()] ?? 'application/octet-stream');
+  }
+  if ((m = /^\/moments\/([0-9a-f]{8})\/thumb\.jpg$/.exec(pathname))) {
+    const f = app.moments.thumbPath(m[1]);
+    if (!app.moments.get(m[1]) || !fs.existsSync(f)) throw new HttpError(404, 'Файл не найден');
+    return sendRanged(req, res, f, 'image/jpeg');
+  }
+  if ((m = /^\/shorts\/preview\/([0-9a-f]{8})\.jpg$/.exec(pathname))) {
+    const f = path.join(app.moments.dirShorts, `preview-${m[1]}.jpg`);
+    if (!fs.existsSync(f)) throw new HttpError(404, 'Файл не найден');
+    return sendRanged(req, res, f, 'image/jpeg');
+  }
+  if ((m = /^\/shorts\/([0-9a-f]{8})\.mp4$/.exec(pathname))) {
+    const s = app.moments.getShort(m[1]);
+    const f = s ? path.join(app.moments.dirShorts, s.file) : '';
+    if (!s || !fs.existsSync(f)) throw new HttpError(404, 'Файл не найден');
+    return sendRanged(req, res, f, 'video/mp4');
+  }
+  throw new HttpError(404, 'Файл не найден');
+}
+
+/** Файл с поддержкой Range (перемотка видео). */
+function sendRanged(req: IncomingMessage, res: ServerResponse, file: string, mime: string): void {
   const size = fs.statSync(file).size;
-  const headers: Record<string, string | number> = { 'Content-Type': row.mime, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-cache' };
+  const headers: Record<string, string | number> = { 'Content-Type': mime, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-cache' };
+
   const range = req.headers.range;
   if (range) {
     const m = /^bytes=(\d*)-(\d*)$/.exec(range);

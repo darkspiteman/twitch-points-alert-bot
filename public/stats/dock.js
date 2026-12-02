@@ -8,7 +8,7 @@
   var connected = false;
 
   var TILE_IDS = ['viewers', 'chatters', 'followers', 'bitrate', 'subs', 'subPoints', 'resolution', 'dropped', 'cpu'];
-  var SECTION_IDS = ['counters', 'queue', 'feed', 'chat', 'summary'];
+  var SECTION_IDS = ['moments', 'actions', 'counters', 'queue', 'feed', 'chat', 'summary'];
   /** Микрофон молчит дольше — предупреждение (во время эфира). */
   var MIC_SILENT_MS = 2 * 60000;
 
@@ -258,6 +258,75 @@
   }
 
   // ---------------- Счётчики (1.9.0) ----------------
+
+  // ---------------- Моменты (2.3.0) ----------------
+
+  var momentsSig = '';
+  function renderMoments() {
+    var box = document.getElementById('moments');
+    var M = data.moments || { button: false, count: 0 };
+    box.hidden = hidden.indexOf('moments') >= 0 || !M.button;
+    if (box.hidden) { momentsSig = ''; return; }
+    var sig = JSON.stringify([M.count, S.lang()]);
+    if (sig === momentsSig) return;
+    momentsSig = sig;
+    document.getElementById('moments-title').textContent = t('moments');
+    box = document.getElementById('moments-body');
+    while (box.firstChild) box.removeChild(box.firstChild);
+    var head = el('div', 'act-head');
+    if (M.count) head.appendChild(el('span', 'm-count', t('momentCount', [M.count])));
+    box.appendChild(head);
+    var b = el('button', 'moment-btn', t('momentBtn'));
+    b.type = 'button';
+    b.title = t('momentTitle');
+    b.addEventListener('click', function () { postJson('/api/moments/mark').then(function (r) { if (r.ok) toast(t('momentDone'), true); }); });
+    box.appendChild(b);
+  }
+
+  // ---------------- Действия в OBS (2.2.0) ----------------
+
+  var actionsSig = '';
+  function leftText(until) { return t('actLeft', [Math.max(0, Math.ceil((until - Date.now()) / 1000))]); }
+  setInterval(function () {
+    Array.prototype.forEach.call(document.querySelectorAll('.act-info[data-until]'), function (x) { x.textContent = leftText(Number(x.dataset.until)); });
+  }, 1000);
+
+  function renderActions() {
+    var box = document.getElementById('actions');
+    var A = data.actions || { buttons: [], runs: [] };
+    box.hidden = hidden.indexOf('actions') >= 0 || (!A.buttons.length && !A.runs.length);
+    if (box.hidden) { actionsSig = ''; return; }
+    var sig = JSON.stringify([A, S.lang()]);
+    if (sig === actionsSig) return;
+    actionsSig = sig;
+    document.getElementById('actions-title').textContent = t('actions');
+    box = document.getElementById('actions-body');
+    while (box.firstChild) box.removeChild(box.firstChild);
+    var head = el('div', 'act-head');
+    head.appendChild(iconButton(t('actStop'), t('actStopTitle'), function () { postJson('/api/action-runs/stop-all'); }, 'stop'));
+    box.appendChild(head);
+    A.runs.forEach(function (r) {
+      var row = el('div', 'act-run');
+      row.appendChild(el('span', 'dot ' + (r.state === 'running' ? 'ok' : 'warn')));
+      row.appendChild(el('b', null, r.name));
+      var info = el('span', 'act-info', r.state === 'queued' ? t('actQueued') : '');
+      if (r.state === 'running' && r.waitUntil) { info.dataset.until = String(r.waitUntil); info.textContent = leftText(r.waitUntil); }
+      row.appendChild(info);
+      row.appendChild(iconButton('×', t('actStopOne'), function () { postJson('/api/action-runs/' + encodeURIComponent(r.id) + '/stop'); }));
+      box.appendChild(row);
+    });
+    if (A.buttons.length) {
+      var grid = el('div', 'act-grid');
+      A.buttons.forEach(function (b) {
+        var bt = el('button', 'act-btn sw-' + b.color, b.name);
+        bt.type = 'button';
+        bt.title = b.name;
+        bt.addEventListener('click', function () { postJson('/api/actions/' + encodeURIComponent(b.id) + '/run'); });
+        grid.appendChild(bt);
+      });
+      box.appendChild(grid);
+    }
+  }
 
   var countersSig = '';
   function renderCounters() {
@@ -509,6 +578,8 @@
     renderNotes();
     renderHeld();
     renderTiles();
+    renderMoments();
+    renderActions();
     renderCounters();
     renderQueue();
     renderLists();

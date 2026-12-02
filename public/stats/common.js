@@ -34,6 +34,9 @@
       heldRejectTitle: 'Отклонить: оповещения не будет, баллы вернутся зрителю (у наград бота)',
       sec_counters: 'Счётчики', counters: 'Счётчики', countersEmpty: 'Добавьте счётчик в панели бота: «Стрим» → «Счётчики».', counterHidden: 'Не показывается на экране стрима',
       counterMinus: 'Минус 1', counterPlus: 'Плюс 1',
+      sec_actions: 'Действия', actions: 'Действия', actStop: 'Стоп', actStopTitle: 'Остановить все действия и вернуть всё как было',
+      actStopOne: 'Остановить и вернуть как было', actQueued: 'ждёт очереди', actLeft: 'ещё {0} с',
+      sec_moments: 'Моменты', moments: 'Моменты', momentBtn: '★ Момент!', momentTitle: 'Отметить момент: бот сохранит последние секунды стрима', momentCount: '{0} за стрим', momentDone: 'Момент отмечен',
     },
     en: {
       session: 'Session', viewers: 'Viewers', chatters: 'In chat', followers: 'Followers', followersSession: 'New followers',
@@ -65,6 +68,9 @@
       heldRejectTitle: 'Reject: no alert, the viewer gets the points back (bot rewards)',
       sec_counters: 'Counters', counters: 'Counters', countersEmpty: 'Add a counter in the bot panel: “Stream” → “Counters”.', counterHidden: 'Not shown on stream',
       counterMinus: 'Minus 1', counterPlus: 'Plus 1',
+      sec_actions: 'Actions', actions: 'Actions', actStop: 'Stop', actStopTitle: 'Stop all actions and put everything back',
+      actStopOne: 'Stop and put back', actQueued: 'waiting in the queue', actLeft: '{0} s left',
+      sec_moments: 'Moments', moments: 'Moments', momentBtn: '★ Moment!', momentTitle: 'Mark a moment: the bot saves the last seconds of the stream', momentCount: '{0} this stream', momentDone: 'Moment marked',
     },
   };
 

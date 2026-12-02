@@ -19,6 +19,7 @@
   var retryDelay = 1000;
   var lastMessageAt = 0;
   var current = null; // { id, root, media: [], timers: [], done }
+  var bootSeen = null;
   var audioUnlocked = isObs;
 
   // Служебный текст (виден только в обычном браузере, не в OBS/Streamlabs) — на языке панели.
@@ -110,7 +111,14 @@
 
   function handle(msg) {
     switch (msg.type) {
-      case 'hello': applyView(msg.view); break;
+      case 'hello':
+        // Бот перезапущен (например, после обновления) — OBS держит старую страницу в памяти; перезагружаемся за новым кодом.
+        if (msg.boot) {
+          if (bootSeen && bootSeen !== msg.boot) { location.reload(); return; }
+          bootSeen = msg.boot;
+        }
+        applyView(msg.view);
+        break;
       case 'view': applyView(msg.view); break;
       case 'ping': send({ type: 'pong' }); break;
       case 'play': play(msg.item); break;

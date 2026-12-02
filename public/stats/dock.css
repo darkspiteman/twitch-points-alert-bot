@@ -168,3 +168,25 @@ li.f-marker .ic { color: #5ab0ff; }
 .counter .qbtn { font-size: 15px; padding: 0 9px; }
 .counter .qbtn.plus { background: var(--accent-soft); }
 .counters .empty { color: var(--muted); font-size: 12px; }
+
+/* Моменты (2.3.0) */
+.moments { margin-top: 10px; }
+.m-count { color: var(--muted); font-size: 12px; }
+.moment-btn { width: 100%; border: 0; border-radius: 6px; padding: 9px; color: #fff; font: inherit; font-weight: 700; cursor: pointer; background: linear-gradient(135deg, #8a5cff, #c45cff); }
+.moment-btn:hover { filter: brightness(1.12); }
+/* Действия в OBS (2.2.0) */
+.actions { margin-top: 10px; }
+.act-head { display: flex; align-items: center; gap: 8px; }
+.act-head h2 { flex: 1; }
+.act-head .qbtn.stop { color: #FF8A92; }
+.act-run { display: flex; align-items: center; gap: 6px; background: var(--tile); border-radius: 5px; padding: 3px 6px; margin-bottom: 4px; }
+.act-run b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.act-run .act-info { flex: 1; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.act-run .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--muted); }
+.act-run .dot.ok { background: #3DD68C; }
+.act-run .dot.warn { background: #FFB547; }
+.act-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 4px; }
+.act-btn { border: 0; border-radius: 5px; padding: 7px 8px; color: #fff; font: inherit; font-weight: 600; cursor: pointer; background: var(--sw, var(--tile-hi)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.act-btn:hover { filter: brightness(1.15); }
+.sw-violet { --sw: #6E44D8; } .sw-blue { --sw: #2F6FD6; } .sw-green { --sw: #23935F; } .sw-amber { --sw: #B8741A; }
+.sw-red { --sw: #B8323C; } .sw-pink { --sw: #B0367E; } .sw-grey { --sw: #4A4658; }

@@ -222,6 +222,9 @@ export class StreamStats extends EventEmitter {
   private iv: typeof DEFAULT_INTERVALS;
   private clients = 0;
   private active = false;
+  /** 2.2.0: держать связь с OBS и без открытых экранов статистики — зачем (действия, моменты, страница «Действия»). */
+  private keepers = new Set<string>();
+  private get keep(): boolean { return this.keepers.size > 0; }
   private tickTimer: NodeJS.Timeout | null = null;
   private idleTimer: NodeJS.Timeout | null = null;
   private emitTimer: NodeJS.Timeout | null = null;
@@ -305,15 +308,33 @@ export class StreamStats extends EventEmitter {
   private deactivate(): void {
     this.active = false;
     if (this.tickTimer) { clearInterval(this.tickTimer); this.tickTimer = null; }
-    this.obs.stop();
+    if (!this.keep || !this.o.useObs()) this.obs.stop();
     this.samples = []; this.bitrate = [];
   }
 
   /** Включить или выключить подключение к OBS (сменилась программа для стрима или настройки). */
   syncObs(restart = false): void {
-    if (this.active && this.o.useObs()) { this.obs.start(); if (restart) this.obs.restart(); } else this.obs.stop();
+    if ((this.active || this.keep) && this.o.useObs()) { this.obs.start(); if (restart) this.obs.restart(); } else this.obs.stop();
     this.changed();
   }
+
+  /** Держать связь с OBS постоянно (reason — кому нужна: действия, моменты…). */
+  keepObs(reason: string, on: boolean): void {
+    if (this.keepers.has(reason) === on) return;
+    if (on) this.keepers.add(reason); else this.keepers.delete(reason);
+    this.syncObs();
+  }
+
+  /** Текущий стрим (2.3.0, для моментов): номер и начало; null — эфира нет. */
+  sessionInfo(): { id: string; startedAt: number } | null {
+    return this.sessionOpen() ? { id: this.session.id, startedAt: this.session.startedAt } : null;
+  }
+
+  /** Идёт ли эфир: OBS транслирует, или Twitch сообщил о начале (а OBS не говорит обратного). */
+  isLive(): boolean {
+    return this.obsStreaming() || (this.live === true && !this.obsSaysOffline());
+  }
+
 
   /** Вход или выход из Twitch: обновить данные сразу. */
   authChanged(): void {

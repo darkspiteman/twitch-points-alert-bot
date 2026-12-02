@@ -1,4 +1,4 @@
-import type { ChatMessage } from './chat.ts';
+import type { ChatMessage, ChatPart } from './chat.ts';
 
 interface Options {
   channel: () => string;
@@ -22,6 +22,23 @@ function blockText(value: unknown): string {
     const parts: unknown = JSON.parse(block.content);
     return Array.isArray(parts) && typeof parts[0] === 'string' ? parts[0] : '';
   } catch { return ''; }
+}
+
+function chatParts(blocks: unknown[]): ChatPart[] {
+  const parts: ChatPart[] = [];
+  for (const value of blocks) {
+    const block = record(value);
+    if (block.type === 'smile') {
+      const t = typeof block.name === 'string' && block.name ? block.name : '☺';
+      const e = [block.mediumUrl, block.smallUrl, block.largeUrl].find((url): url is string =>
+        typeof url === 'string' && /^https:\/\/images\.live\.vkvideo\.ru\/smile\//.test(url));
+      parts.push(e ? { t, e } : { t });
+    } else {
+      const t = blockText(value);
+      if (t) parts.push({ t });
+    }
+  }
+  return parts;
 }
 
 export class VkLiveChat {
@@ -94,11 +111,12 @@ export class VkLiveChat {
         this.cursor = id;
         if (initial || row.isDeleted || row.isPrivate || !Array.isArray(row.data)) continue;
         const author = record(row.author);
-        const text = row.data.map(blockText).join('');
+        const parts = chatParts(row.data);
+        const text = parts.map(p => p.t).join('');
         if (!text.trim() || typeof author.displayName !== 'string') continue;
         this.options.onMessage({
           id: 'vk:' + channel + ':' + id, platform: 'vk', userId: String(author.id ?? ''),
-          user: author.displayName, color: '', badges: [], text, parts: [{ t: text }],
+          user: author.displayName, color: '', badges: [], text, parts,
           kind: 'msg', ts: Number(row.createdAt) * 1000 || Date.now()
         });
       }

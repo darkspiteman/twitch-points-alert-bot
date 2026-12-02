@@ -123,7 +123,7 @@
   // Публичная страница бота и политика конфиденциальности — для экрана «Branding» в Google Cloud (чат YouTube).
   var YT_HOME = 'https://github.com/darkspiteman/twitch-points-alert-bot';
   var YT_PRIVACY = YT_HOME + '/blob/main/PRIVACY.md';
-  var TABS = { stream: 'now', chat: 'chat', media: 'files', settings: 'main', log: 'events' };
+  var TABS = { stream: 'now', chat: 'chat', media: 'files', settings: 'main', log: 'events', moments: 'list' };
   // Старые адреса страниц (закладки, ссылки из прошлых версий).
   var PAGE_ALIASES = { home: ['pult'], stats: ['stream'], find: ['media', 'find'] };
   var ws = null;
@@ -163,6 +163,21 @@
       else if (m.type === 'invalidate' && m.what === 'counters') { if (page === 'stream' && TABS.stream === 'counters') renderCountersCard(); }
       else if (m.type === 'invalidate') reloadSoon();
       else if (m.type === 'chat') { S.chat = m.chat; if (page === 'chat') renderChatParts(); if (page === 'obs') renderObsStates(); }
+      else if (m.type === 'moments') {
+        S.moments = m.moments;
+        var ae = document.activeElement;
+        if (page === 'moments' && !(ae && $('page-moments').contains(ae) && /INPUT|TEXTAREA|SELECT/.test(ae.tagName))) renderMoments();
+        else if (page === 'pult') renderMomentsPult();
+      }
+      else if (m.type === 'actions') {
+        var wasSig = actionsSig(S.actions), wasObs = S.actions ? S.actions.obs.state : '';
+        S.actions = m.actions;
+        if (page === 'actions') {
+          if (m.actions.obs.state === 'ok' && wasObs !== 'ok') { INV = null; loadInventory(true); }
+          if (actionsSig(m.actions) !== wasSig) renderActions(); else updateActionsLive();
+        } else if (page === 'pult') renderActionsPult();
+      }
+      else if (m.type === 'remote') remoteWsUpdate(m.remote);
       else if (m.type === 'update') { S.update = m.update; renderUpdateUi(); if (page === 'settings' && TABS.settings === 'system') renderSettings(); }
     };
     ws.onclose = function () {
@@ -199,7 +214,7 @@
   }
 
   // ---------------- язык ----------------
-  var NAV = { sub: 'оповещения о наградах', 'g-live': 'Во время стрима', pult: 'Пульт', stream: 'Стрим', chat: 'Чат', 'g-content': 'Контент', rewards: 'Награды', media: 'Медиатека', voice: 'Озвучка', 'g-connect': 'Подключение', 'g-system': 'Система', settings: 'Настройки', log: 'Журнал', help: 'Помощь', support: 'Поддержать автора', 'g-conn': 'Подключения' };
+  var NAV = { sub: 'оповещения о наградах', 'g-live': 'Во время стрима', pult: 'Пульт', stream: 'Стрим', chat: 'Чат', 'g-content': 'Контент', rewards: 'Награды', media: 'Медиатека', voice: 'Озвучка', actions: 'Действия', moments: 'Моменты', remote: 'Пульт с телефона', 'g-connect': 'Подключение', 'g-system': 'Система', settings: 'Настройки', log: 'Журнал', help: 'Помощь', support: 'Поддержать автора', 'g-conn': 'Подключения' };
   var langAutoSaved = false;
 
   /** Язык из настроек бота. Не выбран (новая установка) — подбираем по языку браузера и сохраняем выбор. */
@@ -262,6 +277,9 @@
     else if (page === 'rewards') renderRewards();
     else if (page === 'media') renderMedia();
     else if (page === 'voice') renderVoice();
+    else if (page === 'actions') renderActions();
+    else if (page === 'moments') renderMoments();
+    else if (page === 'remote') renderRemote();
     else if (page === 'obs') renderObs();
     else if (page === 'settings') renderSettings();
     else if (page === 'log') renderLog();
@@ -380,6 +398,985 @@
     $('side-ver').textContent = 'v' + st.version;
   }
 
+  // ---------------- Действия в OBS (2.2.0) ----------------
+  var actionOpen = {};
+  var actionFilter = 'all';
+  var INV = null;
+  var invError = '';
+  var invLoading = false;
+  var ACTION_COLORS = ['violet', 'blue', 'green', 'amber', 'red', 'pink', 'grey'];
+
+  function stepNames() {
+    return {
+      scene: T('Сменить сцену'), show: T('Показать источник'), hide: T('Скрыть источник'), transform: T('Перевернуть или отразить источник'), filter_on: T('Включить фильтр'), filter_off: T('Выключить фильтр'),
+      mute: T('Выключить звук'), unmute: T('Включить звук'), volume: T('Громкость'), text: T('Сменить текст'), media_restart: T('Видео-источник с начала'),
+      chat: T('Сообщение в чат'), sound: T('Звук бота'), replay: T('Сохранить повтор (Replay Buffer)'), wait: T('Подождать'),
+    };
+  }
+  function stepGroups() {
+    return [
+      [T('Сцена и источники'), ['scene', 'show', 'hide', 'transform', 'filter_on', 'filter_off']],
+      [T('Звук'), ['mute', 'unmute', 'volume']],
+      [T('Медиа и текст'), ['media_restart', 'text', 'sound']],
+      [T('Чат и прочее'), ['chat', 'replay', 'wait']],
+    ];
+  }
+  function stepIcon(t) {
+    return { scene: 'layers', show: 'monitor', hide: 'monitor', transform: 'refresh', filter_on: 'layers', filter_off: 'layers', mute: 'sound', unmute: 'sound', volume: 'sound',
+      text: 'hash', media_restart: 'video', chat: 'send', sound: 'sound', replay: 'download', wait: 'clock' }[t] || 'bolt';
+  }
+  function whoNames() { return { all: T('все'), subs: T('подписчики'), vip: T('VIP и модераторы'), me: T('только я') }; }
+
+  function stepSummary(s) {
+    switch (s.type) {
+      case 'scene': return T('Сцена «{0}»', [s.scene]);
+      case 'show': return T('Показать «{0}»', [s.source]);
+      case 'hide': return T('Скрыть «{0}»', [s.source]);
+      case 'transform': return s.mode === 'mirror_h' ? T('«{0}» зеркально', [s.source]) : s.mode === 'mirror_v' ? T('«{0}» отразить сверху вниз', [s.source]) : T('«{0}» вверх ногами', [s.source]);
+      case 'filter_on': return T('Фильтр «{0}» на «{1}» — вкл', [s.filter, s.source]);
+      case 'filter_off': return T('Фильтр «{0}» на «{1}» — выкл', [s.filter, s.source]);
+      case 'mute': return T('Звук «{0}» — выкл', [s.source]);
+      case 'unmute': return T('Звук «{0}» — вкл', [s.source]);
+      case 'volume': return T('Громкость «{0}» — {1}%', [s.source, s.percent]);
+      case 'text': return T('Текст «{0}»: {1}', [s.source, s.text || '…']);
+      case 'media_restart': return T('«{0}» с начала', [s.source]);
+      case 'chat': return T('В чат: «{0}»', [s.text]);
+      case 'sound': return T('Звук «{0}»', [mediaName(s.mediaId) || '?']);
+      case 'replay': return T('Сохранить повтор');
+      case 'wait': return T('{0} с', [s.seconds]);
+    }
+    return s.type;
+  }
+
+  function cdText(prefix, until) {
+    var n = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+    return (prefix ? prefix + ' · ' : '') + T('ещё {0} с', [n]);
+  }
+  function cdSpan(prefix, until) {
+    return h('span', { class: 'cd', 'data-until': String(until), 'data-prefix': prefix, text: cdText(prefix, until) });
+  }
+  setInterval(function () {
+    document.querySelectorAll('.cd[data-until]').forEach(function (el) { el.textContent = cdText(el.getAttribute('data-prefix'), Number(el.getAttribute('data-until'))); });
+  }, 1000);
+
+  function tabsCtl(options, value, onPick) {
+    return h('div', { class: 'tabs' }, options.map(function (o) {
+      return h('button', { class: 'small' + (o[0] === value ? ' active' : ''), 'aria-pressed': o[0] === value ? 'true' : 'false', onclick: function () { if (o[0] !== value) onPick(o[0]); } }, o[1]);
+    }));
+  }
+
+  function actionsSig(A) { return A ? JSON.stringify([A.list, A.safety, A.obs.state, A.obs.app]) : ''; }
+  function reloadActions() { return api('GET', '/api/actions').then(function (v) { S.actions = v; return v; }); }
+  function saveAction(id, patch) {
+    return act(post('/api/actions/' + encodeURIComponent(id), patch)).then(function (a) {
+      S.actions.list = S.actions.list.map(function (x) { return x.id === a.id ? a : x; });
+      return a;
+    }, function (e) { reloadActions().then(function () { if (page === 'actions') renderActions(); }); throw e; });
+  }
+  function saveSafety(patch) { return act(post('/api/action-safety', patch)); }
+  function stopAllActions() { act(post('/api/action-runs/stop-all'), T('Всё остановлено и возвращено как было')); }
+  function rewardAction(rewardId) {
+    var list = (S.actions && S.actions.list) || [];
+    return list.filter(function (a) { return a.rewardId === rewardId && a.enabled; })[0] || null;
+  }
+
+  function loadInventory(force) {
+    if (invLoading || (INV && !force)) return;
+    invLoading = true;
+    api('GET', '/api/actions/obs').then(function (r) {
+      invLoading = false;
+      INV = r.ok ? r.inventory : null;
+      invError = r.ok ? '' : r.error;
+      if (page === 'actions') renderActions();
+    }, function (e) { invLoading = false; invError = e.message; });
+  }
+
+  /** Захват игры, окна или экрана — то, что обычно переворачивают. */
+  var CAPTURE_KINDS = /game_capture|window_capture|monitor_capture|display_capture|screen_capture|xcomposite|pipewire/;
+
+  /** [сцена, источник] первого подходящего источника (по виду), иначе первого вообще. */
+  function pickItem(re) {
+    var best = null, any = null;
+    (INV ? INV.scenes : []).forEach(function (sc) {
+      sc.items.forEach(function (it) {
+        if (!any) any = [sc.name, it.source];
+        if (!best && re && re.test(it.kind || '')) best = [sc.name, it.source];
+      });
+    });
+    return best || any;
+  }
+
+  function micInput() {
+    if (!INV) return null;
+    return INV.inputs.filter(function (i) { return /input_capture/.test(i.kind); })[0] || null;
+  }
+
+  /** Готовые примеры: шаги подставляются из OBS, потом их можно поправить. */
+  function actionTemplates() {
+    return [
+      [T('Перевернуть экран'), function () {
+        var p = pickItem(CAPTURE_KINDS);
+        return p && { steps: [{ type: 'transform', scene: p[0], source: p[1], mode: 'flip' }, { type: 'wait', seconds: 30 }], color: 'violet' };
+      }],
+      [T('Мем на экран'), function () {
+        var p = pickItem(/image_source|ffmpeg_source|vlc_source/);
+        return p && { steps: [{ type: 'show', scene: p[0], source: p[1] }, { type: 'wait', seconds: 8 }], color: 'amber' };
+      }],
+      [T('Тишина 30 секунд'), function () {
+        var m = micInput();
+        return m && { steps: [{ type: 'mute', source: m.name }, { type: 'chat', text: T('{user} просит тишины на 30 секунд'), to: 'twitch' }, { type: 'wait', seconds: 30 }], color: 'red' };
+      }],
+      [T('Перерыв'), function () {
+        if (!INV.scenes.length) return null;
+        var sc = INV.scenes.filter(function (s) { return /перерыв|break|brb|afk|pause|пауза|отош/i.test(s.name); })[0] || INV.scenes[INV.scenes.length - 1];
+        var steps = [{ type: 'scene', scene: sc.name }];
+        var m = micInput();
+        if (m) steps.push({ type: 'mute', source: m.name });
+        steps.push({ type: 'chat', text: T('Перерыв 5 минут'), to: 'twitch' });
+        return { steps: steps, revert: false, color: 'grey', onlyLive: false };
+      }],
+    ];
+  }
+
+  function createFromTemplate(tpl) {
+    if (!INV) { toast(invError || T('Нет связи с OBS — списки сцен и источников недоступны'), 'bad'); return; }
+    var body = tpl[1]();
+    if (!body) { toast(T('В OBS не нашлось подходящего источника — создайте действие вручную'), 'bad'); return; }
+    body.name = tpl[0];
+    act(post('/api/actions', body), T('Действие создано — проверьте сцену и источник и нажмите «Тест»')).then(function (a) {
+      actionOpen[a.id] = true;
+      return reloadActions().then(function () { renderActions(); });
+    });
+  }
+
+  function templatesRow() {
+    return h('div', { class: 'tpl-row' }, h('span', { class: 'small muted', text: T('Готовые примеры:') }),
+      actionTemplates().map(function (tpl) { return h('button', { class: 'chip', onclick: function () { createFromTemplate(tpl); } }, icon('plus'), tpl[0]); }));
+  }
+
+  function newAction() {
+    var n = prompt(T('Название действия (до 40 символов):'), T('Перевернуть экран'));
+    if (!n) return;
+    act(post('/api/actions', { name: n })).then(function (a) {
+      actionOpen[a.id] = true;
+      return reloadActions().then(function () { renderActions(); });
+    });
+  }
+
+  function renderActions() {
+    var root = clear($('page-actions'));
+    var A = S.actions;
+    root.appendChild(pageHead(T('Действия'), T('Цепочки шагов в OBS: сменить сцену, показать источник, включить фильтр, выключить звук. Запускаются наградой, командой в чате или кнопкой в Пульте — и сами возвращают всё как было.'), [
+      btn('plus', T('Новое действие'), { class: 'primary', onclick: newAction }),
+      btn('x', T('Стоп — вернуть всё'), { class: 'danger', title: T('Остановить все действия, очистить их очередь и вернуть всё как было'), onclick: stopAllActions })]));
+    root.appendChild(actionsObsBox());
+    if (A.obs.app === 'obs') root.appendChild(templatesRow());
+    if (!A.list.length) {
+      root.appendChild(h('div', { class: 'card' },
+        h('h2', { text: T('Действий пока нет') }),
+        h('p', { class: 'muted', text: T('Начните с готового примера выше — бот сам подставит сцены и источники из OBS, их можно поправить. Или создайте своё действие.') }),
+        btn('plus', T('Создать первое действие'), { class: 'primary', onclick: newAction })));
+    } else {
+
+      var filters = [
+        ['all', T('Все'), function () { return true; }],
+        ['on', T('Включены'), function (a) { return a.enabled; }],
+        ['off', T('Выключены'), function (a) { return !a.enabled; }],
+      ];
+      var cur = filters.filter(function (f) { return f[0] === actionFilter; })[0] || filters[0];
+      root.appendChild(h('div', { class: 'chips' }, filters.map(function (f) {
+        return h('button', { class: 'chip' + (f === cur ? ' active' : ''), 'aria-pressed': f === cur ? 'true' : 'false', onclick: function () { actionFilter = f[0]; renderActions(); } },
+          f[1], ' ', h('span', { class: 'n', text: String(A.list.filter(f[2]).length) }));
+      })));
+      A.list.filter(cur[2]).forEach(function (a) { root.appendChild(actionCard(a)); });
+    }
+    root.appendChild(safetyCards());
+    updateActionsLive();
+    loadInventory(false);
+  }
+
+  function countFilters(inv) { var n = 0; Object.keys(inv.filters).forEach(function (k) { n += inv.filters[k].length; }); return n; }
+
+  function actionsObsBox() {
+    var o = S.actions.obs;
+    if (o.app !== 'obs') return h('div', { class: 'warnbox', text: T('Действия в OBS работают только с OBS Studio. Сейчас выбран Streamlabs Desktop: без OBS работают только шаги «Сообщение в чат», «Звук бота» и «Подождать».') });
+    if (o.state !== 'ok') {
+      return h('div', { class: 'warnbox' }, T('Нет связи с OBS'), o.message ? ': ' + o.message : '', '. ',
+        T('Запустите OBS и включите сервер WebSocket: «Сервис» → «Настройки сервера WebSocket».'), ' ', goLink(T('Подключение к OBS →'), 'obs'));
+    }
+    return h('div', { class: 'infobox' }, h('b', { text: T('OBS на связи') }),
+      INV ? T(' — сцен: {0}, источников: {1}, фильтров: {2}.', [INV.scenes.length, INV.inputs.length, countFilters(INV)]) : (invError ? ' — ' + invError : T(' — загружаю список сцен…')), ' ',
+      h('button', { class: 'ghost small', text: T('Обновить список'), onclick: function () { loadInventory(true); } }));
+  }
+
+  function actionChain(a) {
+    var box = h('div', { class: 'chain' });
+    a.steps.forEach(function (s, i) {
+      if (i) box.appendChild(h('i', { text: '→' }));
+      box.appendChild(h('span', { class: 'st' + (s.type === 'wait' ? ' wait' : '') }, icon(stepIcon(s.type)), h('span', { text: stepSummary(s) })));
+    });
+    if (a.revert && a.steps.length) {
+      box.appendChild(h('i', { text: '→' }));
+      box.appendChild(h('span', { class: 'st back' }, icon('refresh'), h('span', { text: T('вернуть как было') })));
+    }
+    if (!a.steps.length) box.appendChild(h('span', { class: 'muted small', text: T('Шагов пока нет — нажмите «Настроить» и добавьте') }));
+    return box;
+  }
+
+  function actionMeta(a) {
+    var parts = [];
+    var rw = a.rewardId && S.rewards.filter(function (r) { return r.id === a.rewardId; })[0];
+    if (rw) parts.push(h('span', null, icon('gift'), T('награда «{0}»', [rw.title])));
+    if (a.commandOn) parts.push(h('span', null, icon('chat'), a.command + ' — ' + whoNames()[a.who]));
+    if (a.button) parts.push(h('span', null, icon('pult'), T('кнопка в Пульте')));
+    if (!parts.length) parts.push(h('span', { class: 'miss' }, icon('alert'), T('не запускается: выберите награду, команду или кнопку')));
+    if (a.onlyLive && (rw || a.commandOn)) parts.push(h('span', null, icon('clock'), T('только в эфире')));
+    return h('div', { class: 'rw-meta' }, parts);
+  }
+
+  function actionCard(a) {
+    var open = !!actionOpen[a.id];
+    var card = h('div', { class: 'card reward-card action-card' + (a.enabled ? '' : ' disabled') + (open ? ' open' : '') });
+    var toggleOpen = function () { actionOpen[a.id] = !actionOpen[a.id]; renderActions(); };
+    var en = toggle(a.enabled, function (v) { saveAction(a.id, { enabled: v }); }, T('Включено'));
+    card.appendChild(h('div', { class: 'rw-head' },
+      h('div', { class: 'swatch sw-' + a.color }, icon('bolt')),
+      h('div', { class: 'rw-info', onclick: toggleOpen },
+        h('div', { class: 'reward-title' }, h('span', { text: a.name }), h('span', { class: 'run-badge', 'data-run-for': a.id })),
+        actionChain(a), actionMeta(a)),
+      h('div', { class: 'rw-ctl' },
+        h('label', null, h('span', { text: a.enabled ? T('Включено') : T('Выключено') }), en),
+        btn('play', T('Тест'), { class: 'small', title: T('Запустить сейчас (работает и вне эфира)'), onclick: function () { act(post('/api/actions/' + encodeURIComponent(a.id) + '/run', { test: true }), T('Действие запущено')); } }),
+        h('button', { class: 'ghost small sq', title: open ? T('Свернуть') : T('Настроить'), 'aria-label': open ? T('Свернуть') : T('Настроить'), 'aria-expanded': open ? 'true' : 'false', onclick: toggleOpen }, icon('chev', 'chev')))));
+    if (!open) return card;
+    var body = h('div', { class: 'reward-body' });
+    body.appendChild(h('div', { class: 'col' }, h('h3', { text: T('Шаги — по порядку') }), stepsEditor(a)));
+    body.appendChild(h('div', { class: 'col' }, triggersEditor(a)));
+    body.appendChild(actionFooter(a));
+    card.appendChild(body);
+    return card;
+  }
+
+  function audioInputs(inv) {
+    var a = inv.inputs.filter(function (i) { return i.audio; });
+    return a.length ? a : inv.inputs;
+  }
+
+  /** Новый шаг с подходящими значениями из OBS (первая сцена, источник, фильтр). */
+  function newStep(t) {
+    var fail = function (msg) { toast(msg, 'bad'); return null; };
+    var inv = INV;
+    if (['chat', 'sound', 'wait'].indexOf(t) < 0 && !inv) return fail(invError || T('Нет связи с OBS — списки сцен и источников недоступны'));
+    switch (t) {
+      case 'scene': return inv.scenes.length ? { type: t, scene: inv.scenes[0].name } : fail(T('В OBS нет сцен'));
+      case 'show': case 'hide': case 'transform': {
+        var p = t === 'transform' ? pickItem(CAPTURE_KINDS) : pickItem(null);
+        if (!p) return fail(T('В сценах OBS нет источников'));
+        return t === 'transform' ? { type: t, scene: p[0], source: p[1], mode: 'flip' } : { type: t, scene: p[0], source: p[1] };
+      }
+      case 'filter_on': case 'filter_off': {
+        var fs = Object.keys(inv.filters)[0];
+        return fs ? { type: t, source: fs, filter: inv.filters[fs][0] } : fail(T('В OBS нет фильтров: добавьте фильтр источнику (правый клик по источнику → «Фильтры»)'));
+      }
+      case 'mute': case 'unmute': case 'volume': {
+        var au = audioInputs(inv)[0];
+        return au ? { type: t, source: au.name, percent: 50 } : fail(T('В OBS нет источников звука'));
+      }
+      case 'text': {
+        var tx = inv.inputs.filter(function (i) { return i.text; })[0];
+        return tx ? { type: t, source: tx.name, text: '{user}' } : fail(T('В OBS нет текстовых источников: добавьте источник «Текст (GDI+)»'));
+      }
+      case 'media_restart': {
+        var md = inv.inputs.filter(function (i) { return i.media; })[0];
+        return md ? { type: t, source: md.name } : fail(T('В OBS нет источников «Медиаисточник»'));
+      }
+      case 'chat': return { type: t, text: T('{user}, спасибо!'), to: 'twitch' };
+      case 'sound': {
+        var snd = S.media.filter(function (m) { return m.kind === 'audio'; })[0];
+        return snd ? { type: t, mediaId: snd.id, percent: 100 } : fail(T('В медиатеке нет звуков'));
+      }
+      case 'replay': return { type: t };
+      case 'wait': return { type: t, seconds: 10 };
+    }
+    return null;
+  }
+
+  function pickSelect(label, options, value, onPick) {
+    var known = options.some(function (o) { return o[0] === value; });
+    var el = h('select', { 'aria-label': label, onchange: function () { onPick(el.value); } },
+      known || !value ? null : h('option', { value: value, text: T('{0} (нет в OBS)', [value]), selected: true }),
+      options.map(function (o) { return h('option', { value: o[0], text: o[1], selected: o[0] === value }); }));
+    return el;
+  }
+
+  function stepRow(s, i, steps, save) {
+    var names = stepNames();
+    var inv = INV || { scenes: [], inputs: [], filters: {} };
+    var typeSel = h('select', { 'aria-label': T('Что сделать'), onchange: function () {
+      var ns = newStep(typeSel.value);
+      if (!ns) { typeSel.value = s.type; return; }
+      steps[i] = ns; save();
+    } }, stepGroups().map(function (g) {
+      return h('optgroup', { label: g[0] }, g[1].map(function (t) { return h('option', { value: t, text: names[t], selected: t === s.type }); }));
+    }));
+    var args = h('div', { class: 'step-args' });
+    var set = function (k, v) { s[k] = v; save(); };
+    var sceneOpts = inv.scenes.map(function (x) { return [x.name, x.name]; });
+    var nums = function (label, k, min, max, step, unit) {
+      var el = h('input', { type: 'number', min: min, max: max, step: step, value: s[k], 'aria-label': label, onchange: function () { set(k, Number(el.value)); } });
+      return [el, h('span', { class: 'muted small', text: unit })];
+    };
+    var textIn = function (label, k, placeholder, max) {
+      var el = h('input', { type: 'text', value: s[k] || '', maxlength: max, placeholder: placeholder, 'aria-label': label, onchange: function () { set(k, el.value); } });
+      return el;
+    };
+    var hint = null;
+    switch (s.type) {
+      case 'scene': args.appendChild(pickSelect(T('Сцена'), sceneOpts, s.scene, function (v) { set('scene', v); })); break;
+      case 'show': case 'hide': case 'transform': {
+        var sc = inv.scenes.filter(function (x) { return x.name === s.scene; })[0];
+        args.appendChild(pickSelect(T('Сцена'), sceneOpts, s.scene, function (v) {
+          var nsc = inv.scenes.filter(function (x) { return x.name === v; })[0];
+          s.scene = v;
+          if (nsc && nsc.items.length && !nsc.items.some(function (it) { return it.source === s.source; })) s.source = nsc.items[0].source;
+          save();
+        }));
+        args.appendChild(pickSelect(T('Источник'), (sc ? sc.items : []).map(function (it) { return [it.source, it.source]; }), s.source, function (v) { set('source', v); }));
+        if (s.type === 'transform') {
+          args.appendChild(pickSelect(T('Как'), [['flip', T('Вверх ногами (поворот на 180°)')], ['mirror_h', T('Зеркально (слева направо)')], ['mirror_v', T('Отразить сверху вниз')]], s.mode || 'flip', function (v) { set('mode', v); }));
+          hint = T('Как «Преобразовать» → «Отразить» в OBS: центр источника остаётся на месте. Фильтры не нужны.');
+        }
+        break;
+      }
+      case 'filter_on': case 'filter_off':
+        args.appendChild(pickSelect(T('Источник'), Object.keys(inv.filters).map(function (n) { return [n, n]; }), s.source, function (v) {
+          s.source = v;
+          var fl = inv.filters[v] || [];
+          if (fl.length && fl.indexOf(s.filter) < 0) s.filter = fl[0];
+          save();
+        }));
+        args.appendChild(pickSelect(T('Фильтр'), (inv.filters[s.source] || []).map(function (n) { return [n, n]; }), s.filter, function (v) { set('filter', v); }));
+        break;
+      case 'mute': case 'unmute':
+        args.appendChild(pickSelect(T('Источник'), audioInputs(inv).map(function (x) { return [x.name, x.name]; }), s.source, function (v) { set('source', v); }));
+        break;
+      case 'volume':
+        args.appendChild(pickSelect(T('Источник'), audioInputs(inv).map(function (x) { return [x.name, x.name]; }), s.source, function (v) { set('source', v); }));
+        append(args, nums(T('Громкость, %'), 'percent', 0, 100, 5, '%'));
+        break;
+      case 'text':
+        args.appendChild(pickSelect(T('Источник'), inv.inputs.filter(function (x) { return x.text; }).map(function (x) { return [x.name, x.name]; }), s.source, function (v) { set('source', v); }));
+        args.appendChild(textIn(T('Текст'), 'text', T('{user} — спасибо!'), 300));
+        hint = T('{user} — ник зрителя, {input} — его текст, {reward} — название награды.');
+        break;
+      case 'media_restart':
+        args.appendChild(pickSelect(T('Источник'), inv.inputs.filter(function (x) { return x.media; }).map(function (x) { return [x.name, x.name]; }), s.source, function (v) { set('source', v); }));
+        break;
+      case 'chat':
+        args.appendChild(textIn(T('Текст сообщения'), 'text', T('{user}, спасибо!'), 200));
+        args.appendChild(pickSelect(T('Куда'), [['twitch', 'Twitch'], ['youtube', 'YouTube'], ['all', T('Twitch и YouTube')]], s.to, function (v) { set('to', v); }));
+        hint = T('{user} — ник зрителя, {input} — его текст, {reward} — название награды. Сообщение в YouTube тратит квоту API.');
+        break;
+      case 'sound':
+        args.appendChild(pickSelect(T('Звук'), S.media.filter(function (m) { return m.kind === 'audio'; }).map(function (m) { return [m.id, m.name]; }), s.mediaId, function (v) { set('mediaId', v); }));
+        append(args, nums(T('Громкость, %'), 'percent', 0, 100, 5, '%'));
+        hint = T('Звук играет через оповещения бота — в общей очереди с наградами.');
+        break;
+      case 'replay': hint = T('Сохраняет последние секунды стрима в файл. В OBS должен быть запущен «Буфер повтора» (Replay Buffer).'); break;
+      case 'wait': append(args, nums(T('Секунд'), 'seconds', 0.1, 600, 0.5, T('секунд'))); break;
+    }
+    var move = function (d) { var j = i + d; var x = steps[j]; steps[j] = steps[i]; steps[i] = x; save(); };
+    return h('li', { class: 'step-row' },
+      h('span', { class: 'num', text: String(i + 1) }),
+      h('div', { class: 'step-main' }, typeSel, args, hint ? h('span', { class: 'hint', text: hint }) : null),
+      h('div', { class: 'step-ctl' },
+        h('button', { class: 'ghost small sq', title: T('Выше'), 'aria-label': T('Выше'), disabled: i === 0, onclick: function () { move(-1); } }, '↑'),
+        h('button', { class: 'ghost small sq', title: T('Ниже'), 'aria-label': T('Ниже'), disabled: i === steps.length - 1, onclick: function () { move(1); } }, '↓'),
+        h('button', { class: 'ghost small sq', title: T('Удалить шаг'), 'aria-label': T('Удалить шаг'), onclick: function () { steps.splice(i, 1); save(); } }, icon('trash'))));
+  }
+
+  function stepsEditor(a) {
+    var box = h('div');
+    var steps = a.steps.map(function (s) { return Object.assign({}, s); });
+    var save = function () { saveAction(a.id, { steps: steps }).then(function () { renderActions(); }, function () { /* ошибка уже показана */ }); };
+    var list = h('ol', { class: 'steps-edit' });
+    steps.forEach(function (s, i) { list.appendChild(stepRow(s, i, steps, save)); });
+    if (!steps.length) list.appendChild(h('li', { class: 'empty', text: T('Добавьте первый шаг') }));
+    box.appendChild(list);
+    var menu = h('div', { class: 'add-menu', hidden: true });
+    var names = stepNames();
+    stepGroups().forEach(function (g) {
+      menu.appendChild(h('div', { class: 'add-group' }, h('h3', { text: g[0] }), g[1].map(function (t) {
+        return h('button', { class: 'chip', text: names[t], onclick: function () { var ns = newStep(t); if (ns) { steps.push(ns); save(); } } });
+      })));
+    });
+    box.appendChild(btn('plus', T('Добавить шаг'), { class: 'ghost small', disabled: steps.length >= 20, onclick: function () { menu.hidden = !menu.hidden; } }));
+    box.appendChild(menu);
+    var revert = toggle(a.revert, function (v) { saveAction(a.id, { revert: v }).then(function () { renderActions(); }); }, T('Вернуть как было'));
+    box.appendChild(h('div', { class: 'step-row auto' + (a.revert ? '' : ' off') },
+      h('span', { class: 'num' }, icon('refresh')),
+      h('div', { class: 'step-main' }, h('b', { text: T('В конце — вернуть как было') }),
+        h('span', { class: 'hint', text: a.revert
+          ? T('Бот сам вернёт сцену, источники, фильтры, звук и текст. Если нажать «Стоп» или закрыть бота — тоже вернёт.')
+          : T('Изменения останутся. Действия зрителей бот всё равно вернёт через {0} мин (см. «Защита» ниже).', [S.actions.safety.autoRevertMin]) })),
+      revert));
+    return box;
+  }
+
+  function triggersEditor(a) {
+    var box = h('div');
+    box.appendChild(h('h3', { text: T('Когда запускать') }));
+
+    // Награда
+    var rwSel = h('select', { 'aria-label': T('Награда'), disabled: !a.rewardId, onchange: function () {
+      if (!rwSel.value) { saveAction(a.id, { rewardId: '' }); return; }
+      act(post('/api/rewards/' + encodeURIComponent(rwSel.value) + '/action', { actionId: a.id, when: a.rewardWhen })).then(function () { return reloadActions(); }).then(function () { renderActions(); });
+    } }, h('option', { value: '', text: T('— выберите награду —') }), S.rewards.map(function (r) { return h('option', { value: r.id, text: r.title + ' (' + r.cost + ')', selected: r.id === a.rewardId }); }));
+    var rwOn = toggle(!!a.rewardId, function (v) {
+      if (!v) { saveAction(a.id, { rewardId: '' }).then(function () { renderActions(); }); return; }
+      if (!S.rewards.length) { toast(T('Наград нет — сначала загрузите их в разделе «Награды»'), 'bad'); rwOn.checked = false; return; }
+      rwSel.disabled = false; rwSel.focus();
+    }, T('Награда'));
+    box.appendChild(h('div', { class: 'trig' },
+      h('div', { class: 'trig-h' }, icon('gift'), h('b', { text: T('Награда за баллы') }), rwOn),
+      rwSel,
+      a.rewardId ? tabsCtl([['now', T('Вместе с оповещением')], ['after', T('После оповещения')]], a.rewardWhen, function (v) { saveAction(a.id, { rewardWhen: v }).then(function () { renderActions(); }); }) : null,
+      h('span', { class: 'hint', text: T('Награде можно не назначать звук — тогда будет только действие. Если действие не получится (нет связи с OBS, не в эфире), у наград, созданных ботом, баллы вернутся.') })));
+
+    // Команда в чате
+    var cmdIn = h('input', { type: 'text', class: 'cmd', maxlength: 30, value: a.command, placeholder: '!flip', 'aria-label': T('Команда'), onchange: function () { saveAction(a.id, { command: cmdIn.value, commandOn: true }).then(function () { renderActions(); }); } });
+    var cmdOn = toggle(a.commandOn, function (v) {
+      if (v && !cmdIn.value.trim()) { cmdOn.checked = false; cmdIn.focus(); toast(T('Введите команду, например !флип'), 'bad'); return; }
+      saveAction(a.id, { commandOn: v, command: cmdIn.value }).then(function () { renderActions(); });
+    }, T('Команда в чате'));
+    box.appendChild(h('div', { class: 'trig' },
+      h('div', { class: 'trig-h' }, icon('chat'), h('b', { text: T('Команда в чате') }), cmdOn),
+      cmdIn,
+      tabsCtl([['all', T('Все')], ['subs', T('Подписчики')], ['vip', T('VIP и модераторы')], ['me', T('Только я')]], a.who, function (v) { saveAction(a.id, { who: v }).then(function () { renderActions(); }); }),
+      h('span', { class: 'hint', text: T('Команды бесплатны для зрителей, поэтому по умолчанию — только VIP и модераторы. Чат YouTube бот читает, пока открыт док чата или страница «Чат».') })));
+
+    // Кнопка
+    box.appendChild(h('div', { class: 'trig' },
+      h('div', { class: 'trig-h' }, icon('pult'), h('b', { text: T('Кнопка в Пульте и доке') }), toggle(a.button, function (v) { saveAction(a.id, { button: v }).then(function () { renderActions(); }); }, T('Кнопка в Пульте и доке'))),
+      h('span', { class: 'hint', text: T('Кнопки стримера не ждут очереди и работают и вне эфира.') })));
+
+    box.appendChild(h('h3', { class: 'mt', text: T('Правила') }));
+    box.appendChild(opt(T('Только в эфире'), T('Вне эфира награда и команда ничего не делают. «Тест» и кнопки работают всегда.'), toggle(a.onlyLive, function (v) { saveAction(a.id, { onlyLive: v }); }, T('Только в эфире'))));
+    box.appendChild(opt(T('Если уже идёт'), T('Что делать, когда зритель запускает действие, а оно ещё идёт или ждёт. «Продлить» — ожидание начнётся заново.'),
+      tabsCtl([['queue', T('В очередь')], ['extend', T('Продлить')], ['skip', T('Пропустить')]], a.busy, function (v) { saveAction(a.id, { busy: v }).then(function () { renderActions(); }); })));
+    var cd = h('input', { type: 'number', min: 0, max: 3600, value: a.cooldownSec, class: 'num-s', 'aria-label': T('Не чаще одного раза в, с'), onchange: function () { saveAction(a.id, { cooldownSec: Number(cd.value) }); } });
+    box.appendChild(opt(T('Не чаще одного раза в, с'), T('Для команд в чате. У награды — своя перезарядка в Twitch.'), cd));
+    return box;
+  }
+
+  function actionFooter(a) {
+    var name = h('input', { type: 'text', value: a.name, maxlength: 40, 'aria-label': T('Название'), onchange: function () { saveAction(a.id, { name: name.value }).then(function () { renderActions(); }); } });
+    var colors = h('div', { class: 'color-pick' }, ACTION_COLORS.map(function (c, i) {
+      return h('button', { class: 'sw-' + c + (c === a.color ? ' active' : ''), title: T('Цвет {0}', [i + 1]), 'aria-label': T('Цвет {0}', [i + 1]), 'aria-pressed': c === a.color ? 'true' : 'false',
+        onclick: function () { saveAction(a.id, { color: c }).then(function () { renderActions(); }); } });
+    }));
+    return h('div', { class: 'action-foot' },
+      h('div', { class: 'field' }, h('label', { text: T('Название') }), name),
+      h('div', { class: 'field' }, h('label', { text: T('Цвет') }), colors),
+      btn('trash', T('Удалить действие'), { class: 'small danger', onclick: function () {
+        if (confirm(T('Удалить действие «{0}»?', [a.name]))) act(post('/api/actions/' + encodeURIComponent(a.id) + '/delete'), T('Действие удалено')).then(function () { return reloadActions(); }).then(function () { renderActions(); });
+      } }));
+  }
+
+  function safetyCards() {
+    var sf = S.actions.safety;
+    var scenes = INV ? INV.scenes.map(function (s) { return s.name; }) : [];
+    var addSel = h('select', { 'aria-label': T('Добавить сцену'), onchange: function () { if (addSel.value) saveSafety({ protectedScenes: sf.protectedScenes.concat([addSel.value]) }); } },
+      h('option', { value: '', text: T('+ добавить сцену…') }),
+      scenes.filter(function (n) { return sf.protectedScenes.indexOf(n) < 0; }).map(function (n) { return h('option', { value: n, text: n }); }));
+    var mins = h('input', { type: 'number', min: 0, max: 120, value: sf.autoRevertMin, class: 'num-s', 'aria-label': T('Вернуть через, мин'), onchange: function () { saveSafety({ autoRevertMin: Number(mins.value) }); } });
+    return h('div', { class: 'grid cols-2 safety' },
+      h('div', { class: 'card' }, h('h2', { text: T('Защита') }),
+        opt(T('Не уводить со сцен'), T('Пока в эфире эти сцены, действия зрителей не меняют сцену — например, на заставке «Скоро начнём».'), null),
+        h('div', { class: 'chips' }, sf.protectedScenes.map(function (n) {
+          return h('button', { class: 'chip active', title: T('Убрать'), onclick: function () { saveSafety({ protectedScenes: sf.protectedScenes.filter(function (x) { return x !== n; }) }); } }, n + ' ×');
+        }), INV ? addSel : h('span', { class: 'small muted', text: T('Список сцен появится, когда бот подключится к OBS') })),
+        opt(T('Вернуть через, мин'), T('Если у действия зрителя нет возврата, бот всё равно вернёт источники, фильтры, звук и текст через это время. 0 — не возвращать.'), mins)),
+      h('div', { class: 'card' }, h('h2', { text: T('Что нужно') }),
+        h('ul', { class: 'small' },
+          h('li', { text: T('OBS Studio 28 или новее с включённым сервером WebSocket: «Сервис» → «Настройки сервера WebSocket». Бот подключается так же, как для статистики, и сам берёт пароль из настроек OBS.') }),
+          h('li', { text: T('Сцены, источники и фильтры выбираются из списков — бот берёт их из OBS. Если переименовать источник в OBS, выберите его в действии заново.') }),
+          h('li', { text: T('Действия зрителей идут по очереди, одно за другим. Кнопки стримера и «Тест» — сразу.') }),
+          h('li', { text: T('Всё, что делают действия, записывается в «Журнал».') }))));
+  }
+
+  function runWho(r) {
+    if (r.source === 'reward') return T('награда, {0}', [r.by]);
+    if (r.source === 'command') return T('команда, {0}', [r.by]);
+    if (r.source === 'button') return T('кнопка');
+    return T('тест');
+  }
+
+  /** Живое: метки «идёт / в очереди» на карточках и карточка в Пульте. */
+  function updateActionsLive() {
+    var runs = (S.actions && S.actions.runs) || [];
+    document.querySelectorAll('[data-run-for]').forEach(function (el) {
+      var mine = runs.filter(function (r) { return r.actionId === el.getAttribute('data-run-for'); });
+      clear(el);
+      var running = mine.filter(function (r) { return r.state === 'running'; })[0];
+      var queued = mine.filter(function (r) { return r.state === 'queued'; }).length;
+      if (running) el.appendChild(h('span', { class: 'badge ok' }, h('span', { class: 'dot ok' }), running.waitUntil ? cdSpan(T('идёт'), running.waitUntil) : T('идёт')));
+      if (queued) el.appendChild(h('span', { class: 'badge', text: T('в очереди: {0}', [queued]) }));
+    });
+    renderActionsPult();
+  }
+
+  function renderActionsPult() {
+    var card = $('actions-pult');
+    if (!card || !S.actions) return;
+    clear(card);
+    var A = S.actions;
+    card.hidden = !A.list.length;
+    if (card.hidden) return;
+    var buttons = A.list.filter(function (a) { return a.button && a.enabled; });
+    card.appendChild(h('div', { class: 'card-head' }, h('h2', { text: T('Действия') }),
+      btn('x', T('Стоп — вернуть всё'), { class: 'danger small', title: T('Остановить все действия, очистить их очередь и вернуть всё как было'), onclick: stopAllActions })));
+    if (A.obs.app === 'obs' && A.obs.state !== 'ok') card.appendChild(h('div', { class: 'warnbox', style: 'margin:0 0 10px', text: T('Нет связи с OBS — действия в OBS не выполнятся') }));
+    if (A.runs.length) {
+      var box = h('div', { class: 'running' });
+      A.runs.forEach(function (r) {
+        box.appendChild(h('div', { class: 'run-row' },
+          h('span', { class: 'dot ' + (r.state === 'running' ? 'ok' : 'warn') }), h('b', { text: r.name }),
+          h('span', { class: 'muted small grow' }, runWho(r), r.state === 'running' && r.waitUntil ? [' · ', cdSpan('', r.waitUntil)] : null, r.state === 'queued' ? T(' · ждёт очереди') : null),
+          h('button', { class: 'ghost small', text: r.state === 'running' ? T('Стоп') : T('Убрать'), onclick: function () { act(post('/api/action-runs/' + encodeURIComponent(r.id) + '/stop')); } })));
+      });
+      card.appendChild(box);
+    }
+    if (buttons.length) {
+      card.appendChild(h('div', { class: 'act-btns' }, buttons.map(function (a) {
+        return h('button', { class: 'act-btn sw-' + a.color, onclick: function () { act(post('/api/actions/' + encodeURIComponent(a.id) + '/run')); } }, icon('bolt'), h('span', { text: a.name }));
+      })));
+    } else card.appendChild(h('p', { class: 'small muted', text: T('Кнопок пока нет: включите «Кнопка в Пульте и доке» у действия.') }));
+    var res = { done: ['', T('готово')], stopped: ['', T('остановлено')], failed: ['bad', T('ошибка')], skipped: ['warn', T('пропущено')] };
+    if (A.history.length) {
+      card.appendChild(h('div', { class: 'list act-hist' }, A.history.slice(0, 5).map(function (x) {
+        return h('div', { class: 'list-item', title: x.message || '' }, h('span', { class: 'mono small dim', text: fmtTime(x.at) }),
+          h('span', { class: 'grow' }, x.name, h('span', { class: 'muted', text: ' — ' + runWho(x) })),
+          h('span', { class: 'badge ' + res[x.result][0], text: res[x.result][1] }));
+      })));
+    }
+    card.appendChild(h('div', { class: 'small', style: 'margin-top:10px' }, goLink(T('Настроить действия →'), 'actions')));
+  }
+
+  /** Строка «Действие в OBS» в карточке награды. */
+  function rewardActionField(r) {
+    var list = (S.actions && S.actions.list) || [];
+    var cur = list.filter(function (a) { return a.rewardId === r.id; })[0];
+    var setFor = function (actionId, when) {
+      return act(post('/api/rewards/' + encodeURIComponent(r.id) + '/action', { actionId: actionId, when: when })).then(function () { return reloadActions(); }).then(function () { renderRewards(); });
+    };
+    var sel = h('select', { 'aria-label': T('Действие в OBS'), onchange: function () {
+      if (sel.value === '__new') { sel.value = cur ? cur.id : ''; goTo('actions'); return; }
+      setFor(sel.value || null);
+    } }, h('option', { value: '', text: T('— нет —') }), list.map(function (a) { return h('option', { value: a.id, text: a.name, selected: !!cur && cur.id === a.id }); }),
+      h('option', { value: '__new', text: T('+ Новое действие…') }));
+    return h('div', { class: 'field' }, h('label', { text: T('Действие в OBS') }), sel,
+      cur ? tabsCtl([['now', T('Вместе с оповещением')], ['after', T('После оповещения')]], cur.rewardWhen, function (v) { setFor(cur.id, v); }) : null,
+      h('span', { class: 'hint', text: cur && !cur.enabled ? T('Действие выключено — включите его в разделе «Действия»') : T('Например, перевернуть экран или показать источник. Звук награде тогда не обязателен.') }));
+  }
+
+  // ---------------- Моменты и шортсы (2.3.0) ----------------
+  var momentStream = null;
+  var shortEd = null; // редактор шортса: { id, layout, start, end, title, sub, tag, cam, preview, busy, dur }
+  var previewTimer = null;
+  var replayInfo = null;
+
+  function fmtOffset(sec) {
+    if (sec === null || sec === undefined) return '';
+    var h2 = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return (h2 ? h2 + ':' + p(m) : String(m)) + ':' + p(s);
+  }
+  function fmtLen(ms) {
+    var min = Math.max(1, Math.round(ms / 60000));
+    return min >= 60 ? T('{0} ч {1} мин', [Math.floor(min / 60), min % 60]) : T('{0} мин', [min]);
+  }
+  function fmtDay(ts) { return new Date(ts).toLocaleDateString(I18N.locale(), { day: '2-digit', month: '2-digit' }); }
+
+  function reasonTitle(m) {
+    switch (m.reason) {
+      case 'chat': return T('Всплеск чата');
+      case 'raid': return m.by ? T('Рейд от {0}', [m.by]) : T('Рейд');
+      case 'paid': return m.by ? T('Донат от {0}', [m.by]) : T('Донат');
+      case 'gift': return m.by ? T('Подарочные подписки от {0}', [m.by]) : T('Подарочные подписки');
+      case 'reward': return T('Награда «{0}»', [m.detail]);
+      case 'manual': return T('Вручную');
+      case 'command': return T('Команда !момент');
+    }
+    return m.reason;
+  }
+  function reasonChip(m) {
+    var ic = { chat: 'chat', raid: 'user', paid: 'star', gift: 'gift', reward: 'gift', manual: 'pult', command: 'chat' }[m.reason] || 'star';
+    var text = m.reason === 'raid' ? T('{0} зрителей', [(m.detail.split(' · ')[1] || '0')])
+      : m.reason === 'gift' ? T('{0} подписок', [m.detail])
+        : m.reason === 'reward' ? (m.by || '')
+          : m.reason === 'manual' ? T('кнопка «Момент!»')
+            : m.reason === 'command' ? (m.by + (m.detail ? ': ' + m.detail : ''))
+              : m.detail;
+    return text ? h('span', { class: 'chip-s' }, icon(ic), h('span', { text: text })) : null;
+  }
+
+  function markMoment() { act(post('/api/moments/mark'), T('Момент отмечен')); }
+  function saveMomentsCfg(patch) {
+    return act(post('/api/moments/config', patch)).then(function (c) { S.moments.cfg = c; if (page === 'moments') renderMoments(); return c; });
+  }
+
+  function videoModal(title, src) {
+    var note = h('p', { class: 'small muted', hidden: true, text: T('Браузер не может показать этот файл (обычно это MKV) — откройте его в папке OBS. Шортс из него сделать можно.') });
+    var v = h('video', { src: src, controls: true, autoplay: true, class: 'moment-video' });
+    v.addEventListener('error', function () { v.hidden = true; note.hidden = false; });
+    modal(title, h('div', null, v, note), [h('button', { text: T('Закрыть'), onclick: closeModal })]);
+  }
+
+  function renderMoments() {
+    var root = clear($('page-moments'));
+    var M = S.moments;
+    if (shortEd && M.list.some(function (m) { return m.id === shortEd.id; })) { renderShortEditor(root); return; }
+    shortEd = null;
+    root.appendChild(pageHead(T('Моменты'), T('Бот сам отмечает яркие моменты стрима — всплеск чата, рейд, донаты, награды — и сохраняет видео из OBS. После стрима из момента одной кнопкой получается вертикальное видео для YouTube Shorts и TikTok.'),
+      [btn('star', T('Момент!'), { class: 'primary', disabled: !M.cfg.manual, title: T('Отметить момент сейчас: бот сохранит последние секунды стрима'), onclick: markMoment })]));
+    if (M.app !== 'obs') root.appendChild(h('div', { class: 'warnbox', text: T('Видео моментов сохраняется только в OBS Studio. В Streamlabs Desktop работают метки в записи и клипы Twitch.') }));
+    root.appendChild(pageTabs([['list', T('Моменты стрима'), M.list.length], ['shorts', T('Шортсы'), M.shorts.length], ['settings', T('Как ловить моменты')]], TABS.moments, function (t) { TABS.moments = t; renderMoments(); }));
+    if (TABS.moments === 'shorts') renderShortsTab(root);
+    else if (TABS.moments === 'settings') renderMomentsSettings(root);
+    else renderMomentsList(root);
+  }
+
+  function renderMomentsList(root) {
+    var M = S.moments;
+    if (!M.list.length) {
+      root.appendChild(h('div', { class: 'card' }, h('h2', { text: T('Моментов пока нет') }),
+        h('p', { class: 'muted', text: T('Во время эфира бот отметит их сам. Можно и вручную — кнопка «Момент!» здесь, в Пульте и в доке OBS, или команда !момент в чате (для модераторов и VIP).') }),
+        h('p', { class: 'small' }, goLink(T('Что считать моментом →'), 'moments', 'settings'))));
+      return;
+    }
+    var streams = M.streams.slice().sort(function (a, b) { return b.startedAt - a.startedAt; });
+    if (!streams.some(function (s) { return s.id === momentStream; })) momentStream = streams.length ? streams[0].id : null;
+    root.appendChild(h('div', { class: 'chips' }, streams.map(function (s) {
+      var n = M.list.filter(function (m) { return m.stream === s.id; }).length;
+      var label = !s.id ? T('Вне эфира') : s.live ? T('Сейчас в эфире') : fmtDay(s.startedAt) + ' · ' + fmtLen((s.endedAt || s.startedAt) - s.startedAt);
+      return h('button', { class: 'chip' + (s.id === momentStream ? ' active' : ''), onclick: function () { momentStream = s.id; renderMoments(); } }, label, ' ', h('span', { class: 'n', text: String(n) }));
+    })));
+    var cur = streams.filter(function (s) { return s.id === momentStream; })[0];
+    var list = M.list.filter(function (m) { return m.stream === momentStream; });
+    if (cur && cur.id) {
+      var lenSec = Math.max(60, Math.round(((cur.live ? Date.now() : cur.endedAt || cur.startedAt) - cur.startedAt) / 1000));
+      var tl = h('div', { class: 'timeline', 'aria-label': T('Шкала стрима') });
+      list.forEach(function (m) {
+        if (m.offset === null) return;
+        var tick = h('span', { class: 'tick' + (m.reason === 'chat' || m.reason === 'raid' ? ' hot' : ''), title: fmtOffset(m.offset) + ' — ' + reasonTitle(m) });
+        tick.style.left = Math.min(100, (m.offset / lenSec) * 100) + '%';
+        tl.appendChild(tick);
+      });
+      tl.appendChild(h('div', { class: 'tl-axis' }, h('span', { text: '0:00' }), h('span', { text: fmtOffset(Math.round(lenSec / 2)) }), h('span', { text: fmtOffset(lenSec) })));
+      var withVideo = list.filter(function (m) { return m.videoState === 'ok'; }).length;
+      root.appendChild(h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h2', { text: cur.live ? T('Стрим идёт — с {0}', [fmtTime(cur.startedAt)]) : T('Стрим {0} · {1}–{2}', [fmtDay(cur.startedAt), fmtTime(cur.startedAt), fmtTime(cur.endedAt || cur.startedAt)]) }),
+          h('span', { class: 'muted small', text: T('моментов: {0} · с видео: {1}', [list.length, withVideo]) })), tl));
+    }
+    root.appendChild(h('div', { class: 'moments' }, list.map(momentCard)));
+    root.appendChild(h('p', { class: 'hint', text: T('Видео моментов — файлы «Буфера повтора» OBS в папке записей OBS. Бот удаляет их вместе с моментом и через {0} дн. (настраивается).', [M.cfg.keepDays]) }));
+  }
+
+  function momentCard(m) {
+    var M = S.moments;
+    var thumb = h('div', { class: 'thumb' + (m.thumb ? '' : ' g' + ((parseInt(m.id, 16) % 6) + 1)) });
+    if (m.thumb) thumb.appendChild(h('img', { src: '/moments/' + m.id + '/thumb.jpg', alt: '' }));
+    thumb.appendChild(h('span', { class: 'tc', text: m.offset !== null ? fmtOffset(m.offset) : fmtTime(m.at) }));
+    if (m.duration) thumb.appendChild(h('span', { class: 'dur', text: T('{0} с', [Math.round(m.duration)]) }));
+    if (m.videoState === 'ok') thumb.appendChild(h('button', { class: 'play', 'aria-label': T('Посмотреть'), title: T('Посмотреть'), onclick: function () { videoModal(reasonTitle(m), '/moments/' + m.id + '/video'); } }, icon('play', 'f')));
+    else if (m.videoState === 'pending') thumb.appendChild(h('span', { class: 'nf', text: T('сохраняю видео…') }));
+    else thumb.appendChild(h('span', { class: 'nf', text: T('видео нет') }));
+    var have = [];
+    if (m.videoState === 'ok') have.push(h('span', { class: 'ok-t', text: '✓ ' + T('видео OBS') }));
+    if (m.marker) have.push(h('span', { class: 'ok-t', text: '✓ ' + T('метка в записи') }));
+    if (m.clipUrl) have.push(h('span', { class: 'ok-t', text: '✓ ' + T('клип Twitch') }));
+    if (m.note) have.push(h('span', { class: 'warn-t', text: '⚠ ' + m.note }));
+    return h('div', { class: 'card moment' }, thumb,
+      h('div', { class: 'm-body' },
+        h('div', { class: 'm-title' }, h('b', { text: reasonTitle(m) }), m.offset === null ? h('span', { class: 'muted small', text: fmtDateTime(m.at) }) : null),
+        h('div', { class: 'm-why' }, reasonChip(m)),
+        have.length ? h('div', { class: 'm-have' }, have) : null,
+        h('div', { class: 'm-act' },
+          m.videoState === 'ok' ? h('button', { class: 'primary small', text: T('Сделать шортс'), onclick: function () { openShortEditor(m); } }) : null,
+          m.clipUrl ? h('a', { class: 'btn ghost small', href: m.clipUrl, target: '_blank', rel: 'noopener noreferrer', text: T('Клип ↗') }) : null,
+          m.videoState !== 'ok' && M.channel ? h('a', { class: 'btn ghost small', href: 'https://www.twitch.tv/' + encodeURIComponent(M.channel) + '/videos?filter=archives', target: '_blank', rel: 'noopener noreferrer', text: T('Найти в записи Twitch ↗') }) : null,
+          h('button', { class: 'ghost small sq', title: T('Удалить'), 'aria-label': T('Удалить'), onclick: function () {
+            if (confirm(m.videoState === 'ok' ? T('Удалить момент? Видео из OBS тоже удалится.') : T('Удалить момент?'))) act(post('/api/moments/' + m.id + '/delete', { file: true }), T('Момент удалён'));
+          } }, icon('trash')))));
+  }
+
+  function renderShortsTab(root) {
+    var M = S.moments;
+    var LAYOUT = { split: T('Вебка сверху, игра снизу'), blur: T('Игра на размытом фоне'), full: T('Игра на весь экран'), cam: T('Только вебка') };
+    var card = h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', { text: T('Готовые шортсы') }),
+      btn('folder', T('Открыть папку'), { class: 'small', onclick: function () { act(post('/api/open-folder', { which: 'shorts' })); } })));
+    if (M.job && M.job.percent < 100 && !M.job.error) card.appendChild(h('div', { class: 'infobox' }, T('Делаю шортс… {0}%', [M.job.percent])));
+    if (!M.shorts.length) card.appendChild(h('div', { class: 'empty', text: T('Шортсов пока нет — откройте момент и нажмите «Сделать шортс».') }));
+    M.shorts.forEach(function (s) {
+      var mo = M.list.filter(function (m) { return m.id === s.moment; })[0];
+      var mini = h('div', { class: 'mini' + (mo && mo.thumb ? '' : ' g2') });
+      if (mo && mo.thumb) mini.appendChild(h('img', { src: '/moments/' + mo.id + '/thumb.jpg', alt: '' }));
+      card.appendChild(h('div', { class: 'short-row' }, mini,
+        h('div', { class: 'grow' }, h('b', { text: s.title }), h('div', { class: 'muted small', text: fmtDateTime(s.createdAt) + ' · ' + fmtOffset(Math.round(s.duration)) + ' · 1080×1920 · ' + fmtSize(s.size) + ' · ' + (LAYOUT[s.layout] || '') })),
+        h('div', { class: 'row' },
+          btn('play', T('Посмотреть'), { class: 'small', onclick: function () { videoModal(s.title, '/shorts/' + s.id + '.mp4'); } }),
+          h('a', { class: 'btn small', href: 'https://studio.youtube.com', target: '_blank', rel: 'noopener noreferrer', text: 'YouTube Studio ↗' }),
+          h('a', { class: 'btn small', href: 'https://www.tiktok.com/tiktokstudio/upload', target: '_blank', rel: 'noopener noreferrer', text: 'TikTok ↗' }),
+          h('button', { class: 'ghost small sq', title: T('Удалить'), 'aria-label': T('Удалить'), onclick: function () { if (confirm(T('Удалить шортс «{0}»?', [s.title]))) act(post('/api/shorts/' + s.id + '/delete'), T('Шортс удалён')); } }, icon('trash')))));
+    });
+    root.appendChild(card);
+    root.appendChild(h('div', { class: 'infobox' }, T('Шортс загружаете вы сами: кнопка открывает страницу загрузки YouTube Studio или TikTok, файл перетаскивается из папки. Через API бот не загружает: YouTube оставляет такие видео из личных проектов Google Cloud приватными.')));
+  }
+
+  function renderMomentsSettings(root) {
+    var M = S.moments, c = M.cfg;
+    var tg = function (key, label) { return toggle(!!c[key], function (v) { var p = {}; p[key] = v; saveMomentsCfg(p); }, label); };
+    var numIn = function (key, label, min, max) {
+      var el = h('input', { type: 'number', min: min, max: max, value: c[key], class: 'num-s', 'aria-label': label, onchange: function () { var p = {}; p[key] = Number(el.value); saveMomentsCfg(p); } });
+      return el;
+    };
+    var rewardAdd = h('select', { 'aria-label': T('Добавить награду'), onchange: function () { if (rewardAdd.value) saveMomentsCfg({ rewardIds: c.rewardIds.concat([rewardAdd.value]) }); } },
+      h('option', { value: '', text: T('+ награда…') }),
+      S.rewards.filter(function (r) { return c.rewardIds.indexOf(r.id) < 0; }).map(function (r) { return h('option', { value: r.id, text: r.title }); }));
+    var catchCard = h('div', { class: 'card' }, h('h2', { text: T('Что считать моментом') }),
+      opt(T('Всплеск чата'), T('Сообщений за полминуты стало в несколько раз больше обычного для этого стрима.'), tg('chat', T('Всплеск чата'))),
+      c.chat ? h('div', { class: 'field slim' }, h('label', { text: T('Чувствительность') }),
+        tabsCtl([[6, T('Реже (×6)')], [4, T('Обычно (×4)')], [3, T('Чаще (×3)')]], c.chatFactor, function (v) { saveMomentsCfg({ chatFactor: v }); })) : null,
+      opt(T('Рейд'), T('От этого числа зрителей:'), tg('raid', T('Рейд'))),
+      c.raid ? h('div', { class: 'row slim-row' }, numIn('raidMin', T('Рейд от, зрителей'), 1, 100000), h('span', { class: 'muted small', text: T('зрителей') })) : null,
+      opt(T('Донаты'), T('Любой Super Chat, а ещё bits и подарочные подписки — от этих чисел:'), tg('paid', T('Донаты'))),
+      c.paid ? h('div', { class: 'row slim-row' }, h('span', { class: 'muted small', text: T('bits от') }), numIn('bitsMin', T('Bits от'), 1, 1000000), h('span', { class: 'muted small', text: T('подарочных подписок от') }), numIn('giftsMin', T('Подарочных подписок от'), 1, 1000)) : null,
+      opt(T('Награды'), T('Какие награды отмечать моментом:'), tg('rewards', T('Награды'))),
+      h('div', { class: 'chips' }, c.rewardIds.map(function (id) {
+        var r = S.rewards.filter(function (x) { return x.id === id; })[0];
+        return h('button', { class: 'chip active', title: T('Убрать'), onclick: function () { saveMomentsCfg({ rewardIds: c.rewardIds.filter(function (x) { return x !== id; }) }); } }, (r ? r.title : id) + ' ×');
+      }), rewardAdd),
+      opt(T('Кнопка «Момент!»'), T('В Пульте, в доке OBS, а также команда !момент в чате для модераторов и VIP.'), tg('manual', T('Кнопка «Момент!»'))));
+    var saveCard = h('div', { class: 'card' }, h('h2', { text: T('Что сохранять') }),
+      opt(T('Видео из OBS (буфер повтора)'), T('Последние секунды стрима в хорошем качестве — из них делаются шортсы. Длина — как в настройках буфера повтора OBS.'), tg('video', T('Видео из OBS'))),
+      opt(T('Включать буфер повтора, когда начинается эфир'), T('Иначе включите его в OBS сами: кнопка «Начать буфер повтора».'), tg('autoReplay', T('Включать буфер повтора'))),
+      opt(T('Метка в записи Twitch'), M.canMarker ? T('Момент легко найти в записи трансляции и в «Создателе клипов».') : T('Нужно разрешение: «Настройки» → «Войти заново».'), tg('marker', T('Метка в записи Twitch'))),
+      opt(T('Клип на Twitch'), M.canClip ? T('Клип сразу виден всем на вашем канале. По умолчанию выключено.') : T('Клип сразу виден всем на вашем канале. Нужно разрешение: «Настройки» → «Войти заново».'), tg('clip', T('Клип на Twitch'))),
+      opt(T('Не чаще одного момента в, мин'), T('Чтобы одна волна в чате не дала десять одинаковых моментов. Кнопки это не касается.'), numIn('gapMin', T('Не чаще одного момента в, мин'), 0, 60)),
+      opt(T('Удалять моменты и их видео старше, дн.'), T('Видео из OBS занимают место: обычно 30–100 МБ на момент. 0 — не удалять.'), numIn('keepDays', T('Удалять старше, дн.'), 0, 365)));
+    root.appendChild(h('div', { class: 'grid cols-2' }, catchCard, saveCard));
+
+    var rb = h('div', { class: 'infobox', text: T('Проверяю буфер повтора в OBS…') });
+    var obsCard = h('div', { class: 'card' }, h('h2', { text: T('Один раз в OBS') }),
+      h('ol', { class: 'small' },
+        h('li', { text: T('«Настройки» → «Вывод» → «Буфер повтора» → «Включить буфер повтора». Длительность — 30–60 с.') }),
+        h('li', { text: T('Остальное бот сделает сам: включит буфер в начале эфира и сохранит видео в момент.') })), rb);
+    api('GET', '/api/moments/replay').then(function (r) {
+      rb.className = r.ok && r.active ? 'infobox' : 'warnbox';
+      rb.textContent = r.ok ? (r.active ? T('Буфер повтора в OBS сейчас включён.') : T('Буфер повтора в OBS сейчас выключен — бот включит его, когда начнётся эфир (если он настроен в OBS).')) : r.error;
+    }, function () { rb.textContent = ''; });
+    var ff = M.ffmpeg;
+    var ffCard = h('div', { class: 'card' }, h('h2', { text: T('Программа для шортсов') }),
+      h('p', { class: 'small', text: T('Для вертикального видео нужна бесплатная программа ffmpeg (≈ {0} МБ). Бот скачает её с GitHub (сборка gyan.dev) и проверит файл.', [ff.sizeMb]) }),
+      ff.busy ? h('div', { class: 'infobox' }, h('span', { class: 'spinner' }), ' ', (ff.step || T('Скачиваю ffmpeg…')))
+        : ff.installed ? h('div', { class: 'row' }, h('span', { class: 'badge ok', text: ff.source === 'path' ? T('Найдена на компьютере') : T('Установлена') }),
+          ff.source === 'bot' ? h('button', { class: 'ghost small', text: T('Удалить ffmpeg'), onclick: function () { if (confirm(T('Удалить ffmpeg? Шортсы делать не получится, пока не установите снова.'))) act(post('/api/ffmpeg/remove')); } }) : null)
+          : h('div', { class: 'row' }, btn('download', T('Установить ffmpeg'), { class: 'primary small', onclick: function () { act(post('/api/ffmpeg/install')); } }), h('span', { class: 'muted small', text: T('не установлена') })),
+      ff.error && !ff.busy ? h('div', { class: 'warnbox', text: ff.error }) : null);
+    var W = M.whisper;
+    var whCard = h('div', { class: 'card' }, h('h2', { text: T('Распознавание речи для субтитров') }),
+      h('p', { class: 'small', text: T('Субтитры в шортсах пишет программа whisper.cpp с моделью Whisper small (≈ {0} МБ). Работает на вашем компьютере, без интернета; бот скачивает её с GitHub и Hugging Face и проверяет файлы.', [W.sizeMb]) }),
+      W.busy ? h('div', { class: 'infobox' }, h('span', { class: 'spinner' }), ' ', W.step || T('Устанавливается…'))
+        : W.installed ? h('div', { class: 'row' }, h('span', { class: 'badge ok', text: T('Установлено') }),
+          h('button', { class: 'ghost small', text: T('Удалить'), onclick: function () { if (confirm(T('Удалить распознавание речи? Субтитры делать не получится, пока не установите снова.'))) act(post('/api/whisper/remove')); } }))
+          : h('div', { class: 'row' }, btn('download', T('Установить'), { class: 'primary small', onclick: function () { act(post('/api/whisper/install')); } }), h('span', { class: 'muted small', text: T('не установлено') })),
+      W.error && !W.busy ? h('div', { class: 'warnbox', text: W.error }) : null);
+    root.appendChild(h('div', { class: 'grid cols-2 needs' }, obsCard, ffCard));
+    root.appendChild(h('div', { class: 'grid cols-2 needs' }, whCard));
+
+  }
+
+  // ---- редактор шортса ----
+  function openShortEditor(m) {
+    var c = S.moments.cfg;
+    var dur = m.duration || 45;
+    var start = Math.max(0, Math.round((dur - 35) * 2) / 2);
+    shortEd = { id: m.id, dur: dur, layout: c.layout, start: start, end: Math.min(dur, start + 30), title: reasonTitle(m).slice(0, 60), sub: '', tag: c.tag, cam: { x: c.cam.x, y: c.cam.y, w: c.cam.w, h: c.cam.h }, preview: '', busy: false, error: '',
+      subsOn: false, lang: I18N.lang() === 'en' ? 'en' : 'ru', subs: [], recog: false, recogError: '' };
+    renderMoments();
+    window.scrollTo(0, 0);
+    refreshPreview(0);
+  }
+  function shortOpts() { var e = shortEd; return { layout: e.layout, start: e.start, end: e.end, title: e.title, sub: e.sub, tag: e.tag, cam: e.cam, subs: e.subsOn ? e.subs : [] }; }
+
+  /** Распознать речь в выбранном куске (субтитры). */
+  function recognizeSpeech() {
+    var e = shortEd;
+    e.recog = true; e.recogError = '';
+    renderMoments();
+    api('POST', '/api/moments/' + e.id + '/transcribe', { start: e.start, end: e.end, lang: e.lang }).then(function (r) {
+      if (shortEd !== e) return;
+      e.recog = false; e.subs = r.subs;
+      if (!r.subs.length) e.recogError = T('Речь не найдена в выбранном куске');
+      renderMoments(); refreshPreview(0);
+    }, function (err) { if (shortEd !== e) return; e.recog = false; e.recogError = err.message; renderMoments(); });
+  }
+
+  function subsCard() {
+    var e = shortEd, W = S.moments.whisper;
+    var card = h('div', { class: 'card' }, h('h3', { text: T('Субтитры по речи') }),
+      opt(T('Субтитры'), T('Бот распознаёт речь в выбранном куске прямо на вашем компьютере (без интернета) и пишет её крупным текстом.'),
+        toggle(e.subsOn, function (v) { e.subsOn = v; renderMoments(); refreshPreview(0); }, T('Субтитры'))));
+    if (!e.subsOn) return card;
+    if (!W.installed) {
+      card.appendChild(W.busy ? h('div', { class: 'infobox' }, h('span', { class: 'spinner' }), ' ', W.step || T('Устанавливается…'))
+        : h('div', { class: 'row' }, btn('download', T('Установить распознавание речи (≈ {0} МБ)', [W.sizeMb]), { class: 'primary small', onclick: function () { act(post('/api/whisper/install')); } }),
+          h('span', { class: 'muted small', text: T('один раз') })));
+      if (W.error && !W.busy) card.appendChild(h('div', { class: 'warnbox', text: W.error }));
+      return card;
+    }
+    var lang = h('select', { 'aria-label': T('Язык речи'), onchange: function () { e.lang = lang.value; } },
+      [['ru', T('Русский')], ['en', T('Английский')], ['auto', T('Определить сам')]].map(function (o) { return h('option', { value: o[0], text: o[1], selected: o[0] === e.lang }); }));
+    card.appendChild(h('div', { class: 'row subs-head' }, lang,
+      btn('voice', e.subs.length ? T('Распознать заново') : T('Распознать речь'), { class: 'primary small', disabled: e.recog || !S.moments.ffmpeg.installed, onclick: recognizeSpeech }),
+      e.recog ? h('span', { class: 'muted small' }, h('span', { class: 'spinner' }), ' ', T('Распознаю речь… обычно 10–60 секунд')) : null));
+    if (e.recogError) card.appendChild(h('div', { class: 'warnbox', text: e.recogError }));
+    var inCut = e.subs.filter(function (s) { return s.to > e.start && s.from < e.end; });
+    if (e.subs.length && !inCut.length) card.appendChild(h('p', { class: 'hint', text: T('В выбранном куске субтитров нет — распознайте заново.') }));
+    if (inCut.length) {
+      var list = h('div', { class: 'subs-list' });
+      inCut.forEach(function (s) {
+        var inp = h('input', { type: 'text', value: s.text, maxlength: 120, 'aria-label': T('Текст субтитра'), oninput: function () { s.text = inp.value; refreshPreview(); } });
+        list.appendChild(h('div', { class: 'sub-row' },
+          h('span', { class: 'mono small dim', text: fmtOffset(Math.max(0, Math.round(s.from - e.start))) + '–' + fmtOffset(Math.round(Math.min(e.end, s.to) - e.start)) }), inp,
+          h('button', { class: 'ghost small sq', title: T('Убрать'), 'aria-label': T('Убрать'), onclick: function () { e.subs.splice(e.subs.indexOf(s), 1); renderMoments(); refreshPreview(0); } }, icon('x'))));
+      });
+      card.appendChild(list);
+      card.appendChild(h('p', { class: 'hint', text: T('Ошибки распознавания можно исправить прямо в строках. Субтитры появятся в шортсе в те же секунды.') }));
+    }
+    return card;
+  }
+  function refreshPreview(delay) {
+    clearTimeout(previewTimer);
+    if (!S.moments.ffmpeg.installed) return;
+    previewTimer = setTimeout(function () {
+      var e = shortEd;
+      if (!e) return;
+      e.busy = true; updatePreviewBox();
+      api('POST', '/api/moments/' + e.id + '/preview', shortOpts()).then(function (r) { if (shortEd !== e) return; e.busy = false; e.error = ''; e.preview = r.url; updatePreviewBox(); },
+        function (err) { if (shortEd !== e) return; e.busy = false; e.error = err.message; updatePreviewBox(); });
+    }, delay === undefined ? 600 : delay);
+  }
+  function updatePreviewBox() {
+    var box = $('short-phone');
+    if (!box || !shortEd) return;
+    clear(box);
+    if (shortEd.preview) box.appendChild(h('img', { src: shortEd.preview, alt: T('Предпросмотр шортса') }));
+    else box.appendChild(h('div', { class: 'ph-empty', text: S.moments.ffmpeg.installed ? T('Готовлю предпросмотр…') : T('Предпросмотр появится после установки ffmpeg') }));
+    if (shortEd.busy) box.appendChild(h('span', { class: 'ph-busy' }, h('span', { class: 'spinner' })));
+    var er = $('short-error');
+    if (er) { er.hidden = !shortEd.error; er.textContent = shortEd.error; }
+  }
+
+  function camPicker() {
+    var e = shortEd;
+    var rect = { x: e.cam.x, y: e.cam.y, w: e.cam.w, h: e.cam.h };
+    var box = h('div', { class: 'cam-pick' });
+    var img = h('img', { src: '/moments/' + e.id + '/thumb.jpg', alt: '', draggable: 'false' });
+    var sel = h('div', { class: 'cam-sel' });
+    var place = function () { sel.style.left = rect.x * 100 + '%'; sel.style.top = rect.y * 100 + '%'; sel.style.width = rect.w * 100 + '%'; sel.style.height = rect.h * 100 + '%'; };
+    place();
+    box.appendChild(img); box.appendChild(sel);
+    var start = null;
+    var pos = function (ev) { var b = box.getBoundingClientRect(); return { x: Math.max(0, Math.min(1, (ev.clientX - b.left) / b.width)), y: Math.max(0, Math.min(1, (ev.clientY - b.top) / b.height)) }; };
+    box.addEventListener('pointerdown', function (ev) { start = pos(ev); box.setPointerCapture(ev.pointerId); ev.preventDefault(); });
+    box.addEventListener('pointermove', function (ev) {
+      if (!start) return;
+      var p = pos(ev);
+      rect = { x: Math.min(start.x, p.x), y: Math.min(start.y, p.y), w: Math.abs(p.x - start.x), h: Math.abs(p.y - start.y) };
+      place();
+    });
+    box.addEventListener('pointerup', function () { start = null; });
+    modal(T('Где вебка на экране?'), h('div', null, h('p', { class: 'small muted', text: T('Обведите вебку рамкой мышкой. Бот запомнит место для следующих шортсов.') }), box), [
+      h('button', { class: 'primary', text: T('Готово'), onclick: function () {
+        if (rect.w < 0.05 || rect.h < 0.05) { toast(T('Рамка слишком маленькая'), 'bad'); return; }
+        e.cam = rect; closeModal(); refreshPreview(0); renderMoments();
+      } }),
+      h('button', { class: 'ghost', text: T('Отмена'), onclick: closeModal })]);
+  }
+
+  function renderShortEditor(root) {
+    var e = shortEd;
+    var M = S.moments;
+    var m = M.list.filter(function (x) { return x.id === e.id; })[0];
+    root.appendChild(pageHead(T('Шортс: «{0}»', [reasonTitle(m)]), T('Момент {0} · видео {1} с. Выберите раскладку и кусок — бот сделает вертикальное видео 1080×1920.', [m.offset !== null ? fmtOffset(m.offset) : fmtTime(m.at), Math.round(e.dur)]),
+      [h('button', { class: 'ghost', text: T('← К моментам'), onclick: function () { shortEd = null; renderMoments(); } })]));
+    if (!M.ffmpeg.installed) root.appendChild(h('div', { class: 'warnbox' }, T('Для шортсов нужна программа ffmpeg. '),
+      M.ffmpeg.busy ? T('Устанавливается…') : h('button', { class: 'small primary', text: T('Установить ffmpeg'), onclick: function () { act(post('/api/ffmpeg/install')); } })));
+    var LAYOUTS = [['split', T('Вебка сверху, игра снизу')], ['blur', T('Игра на размытом фоне')], ['full', T('Игра на весь экран')], ['cam', T('Только вебка')]];
+    var lay = h('div', { class: 'layouts' }, LAYOUTS.map(function (l) {
+      return h('button', { class: 'lay' + (e.layout === l[0] ? ' active' : ''), 'aria-pressed': e.layout === l[0] ? 'true' : 'false', onclick: function () { e.layout = l[0]; renderMoments(); refreshPreview(0); } },
+        h('i', { class: 'li li-' + l[0] }), h('span', { text: l[1] }));
+    }));
+    var needCam = e.layout !== 'blur';
+    var camRow = needCam ? h('div', { class: 'row cam-row' },
+      btn('monitor', T('Где вебка на экране…'), { class: 'small', disabled: !m.thumb, title: m.thumb ? '' : T('Нужен кадр момента — он появится после установки ffmpeg'), onclick: camPicker }),
+      h('span', { class: 'muted small', text: T('рамка: {0}% × {1}% кадра', [Math.round(e.cam.w * 100), Math.round(e.cam.h * 100)]) })) : null;
+
+    var times = h('b');
+    var setTimes = function () { times.textContent = fmtOffset(e.start) + ' — ' + fmtOffset(e.end) + ' · ' + T('{0} с', [Math.round((e.end - e.start) * 10) / 10]); };
+    var rs = h('input', { type: 'range', min: 0, max: e.dur, step: 0.5, value: e.start, 'aria-label': T('Начало'), oninput: function () { e.start = Math.min(Number(rs.value), e.end - 1); rs.value = e.start; setTimes(); }, onchange: function () { refreshPreview(); } });
+    var re = h('input', { type: 'range', min: 0, max: e.dur, step: 0.5, value: e.end, 'aria-label': T('Конец'), oninput: function () { e.end = Math.max(Number(re.value), e.start + 1); re.value = e.end; setTimes(); }, onchange: function () { refreshPreview(); } });
+    setTimes();
+    var title = h('input', { type: 'text', value: e.title, maxlength: 60, 'aria-label': T('Заголовок сверху'), oninput: function () { e.title = title.value; refreshPreview(); } });
+    var sub = h('input', { type: 'text', value: e.sub, maxlength: 80, placeholder: T('например: «Это было неожиданно»'), 'aria-label': T('Подпись снизу'), oninput: function () { e.sub = sub.value; refreshPreview(); } });
+    var job = M.job && M.job.moment === e.id ? M.job : null;
+    var running = job && job.percent < 100 && !job.error;
+    var make = h('div', { class: 'card make', id: 'short-make' },
+      h('div', { class: 'row' }, btn('video', T('Сделать шортс'), { class: 'primary', disabled: !M.ffmpeg.installed || running, onclick: function () {
+        act(post('/api/moments/' + e.id + '/short', shortOpts()), T('Делаю шортс…'));
+      } }), h('span', { class: 'muted small', text: T('файл попадёт во вкладку «Шортсы»') })),
+      running ? [h('div', { class: 'bar' }, (function () { var i = h('i'); i.style.width = job.percent + '%'; return i; })()), h('div', { class: 'muted small', text: T('Делаю шортс… {0}%', [job.percent]) })] : null,
+      job && job.error ? h('div', { class: 'warnbox', text: job.error }) : null,
+      job && job.percent === 100 && job.file ? h('div', { class: 'infobox' }, T('Шортс готов: {0}', [job.file]), ' ',
+        h('button', { class: 'small', text: T('Открыть папку'), onclick: function () { act(post('/api/open-folder', { which: 'shorts' })); } }), ' ',
+        h('button', { class: 'small ghost', text: T('Все шортсы'), onclick: function () { shortEd = null; TABS.moments = 'shorts'; renderMoments(); } })) : null);
+
+    root.appendChild(h('div', { class: 'editor' },
+      h('div', { class: 'phone-wrap' }, h('div', { class: 'phone', id: 'short-phone' }), h('div', { class: 'muted small center', text: T('Предпросмотр · 9:16') }), h('div', { class: 'warnbox small', id: 'short-error', hidden: true })),
+      h('div', { class: 'stack' },
+        h('div', { class: 'card' }, h('h3', { text: T('Раскладка') }), lay, camRow),
+        h('div', { class: 'card' }, h('h3', { text: T('Кусок видео') }),
+          h('div', { class: 'trim2' }, h('label', { class: 'small muted', text: T('Начало') }), rs, h('label', { class: 'small muted', text: T('Конец') }), re),
+          h('div', { class: 'trim-times' }, h('span', { text: '0:00' }), times, h('span', { text: fmtOffset(Math.round(e.dur)) })),
+          h('p', { class: 'hint', text: T('YouTube Shorts — до 3 минут, лучше 15–60 с. Момент обычно в конце видео: буфер повтора хранит то, что было до нажатия.') })),
+        subsCard(),
+        h('div', { class: 'card' }, h('h3', { text: T('Текст на видео') }),
+          h('div', { class: 'form-grid' }, h('div', { class: 'field' }, h('label', { text: T('Заголовок сверху') }), title), h('div', { class: 'field' }, h('label', { text: T('Подпись снизу') }), sub)),
+          M.channel ? opt(T('Ник канала в углу'), 'twitch.tv/' + M.channel, toggle(e.tag, function (v) { e.tag = v; refreshPreview(0); }, T('Ник канала в углу'))) : null),
+        make)));
+    updatePreviewBox();
+  }
+
+  /** Карточка в Пульте: «Момент!» и последние моменты. */
+  function renderMomentsPult() {
+    var card = $('moments-pult');
+    if (!card || !S.moments) return;
+    clear(card);
+    var M = S.moments;
+    card.hidden = !M.cfg.manual && !M.list.length;
+    if (card.hidden) return;
+    card.appendChild(h('div', { class: 'card-head' }, h('h2', { text: T('Моменты стрима') }), M.live ? h('span', { class: 'badge ok' }, h('span', { class: 'dot ok' }), T('в эфире')) : null));
+    if (M.cfg.manual) card.appendChild(h('button', { class: 'big-moment', title: T('Отметить момент сейчас: бот сохранит последние секунды стрима'), onclick: markMoment }, icon('star'), T('Момент!')));
+    M.list.slice(0, 3).forEach(function (m) {
+      card.appendChild(h('div', { class: 'list-item' }, h('span', { class: 'mono small dim', text: m.offset !== null ? fmtOffset(m.offset) : fmtTime(m.at) }),
+        h('span', { class: 'grow', text: reasonTitle(m) }),
+        h('span', { class: 'badge' + (m.videoState === 'ok' ? ' ok' : m.videoState === 'pending' ? '' : ' warn'), text: m.videoState === 'ok' ? T('видео ✓') : m.videoState === 'pending' ? T('сохраняю…') : T('без видео') })));
+    });
+    card.appendChild(h('div', { class: 'small', style: 'margin-top:10px' }, goLink(T('Все моменты →'), 'moments', 'list')));
+  }
+
   // ---------------- Пульт ----------------
   /** Плитка состояния. opts: control — элемент в строке названия, goto — [страница, вкладка]. */
   function statCard(label, v, actions, opts) {
@@ -445,7 +1442,7 @@
     renderPultTop();
 
     var sel = h('select', { class: 'grow', 'aria-label': T('— выберите награду —') }, h('option', { value: '', text: T('— выберите награду —') }),
-      S.rewards.filter(function (r) { return r.media_id || r.sound_id || r.video_id; }).map(function (r) { return h('option', { value: r.id, text: r.title + ' (' + r.cost + ')' }); }));
+      S.rewards.filter(hasMediaSet).map(function (r) { return h('option', { value: r.id, text: r.title + ' (' + r.cost + ')' }); }));
     var testCard = h('div', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', { text: T('Проверить награду') }), h('span', { class: 'muted small', text: T('Баллы канала не списываются') })),
       h('div', { class: 'row' }, sel, btn('play', T('Тест награды'), { onclick: function () {
@@ -454,9 +1451,11 @@
       } })));
     root.appendChild(h('div', { class: 'grid g-main' },
       h('div', { class: 'stack' }, h('div', { class: 'card', id: 'queue-card' })),
-      h('div', { class: 'stack' }, h('div', { class: 'attn', id: 'attn-box' }), testCard, renderRedemptionsCard(8))));
+      h('div', { class: 'stack' }, h('div', { class: 'attn', id: 'attn-box' }), h('div', { class: 'card', id: 'moments-pult', hidden: true }), h('div', { class: 'card', id: 'actions-pult', hidden: true }), testCard, renderRedemptionsCard(8))));
     renderQueue();
     renderAttention();
+    renderActionsPult();
+    renderMomentsPult();
   }
 
   function renderQueue() {
@@ -576,7 +1575,8 @@
   var rewardFilter = 'all';
   var rewardOpen = {};
 
-  function hasMediaSet(r) { return !!(r.media_id || r.sound_id || r.video_id); }
+  /** Награде есть что показать: медиафайл или действие в OBS (2.2.0). */
+  function hasMediaSet(r) { return !!(r.media_id || r.sound_id || r.video_id) || !!rewardAction(r.id); }
 
   function renderRewards() {
     var root = clear($('page-rewards'));
@@ -651,6 +1651,7 @@
       videoName ? h('span', null, icon('video'), videoName) : null,
       mediaName(r.media_id) ? h('span', null, icon('sound'), mediaName(r.media_id)) : null,
       r.tts ? h('span', null, icon('voice'), T('озвучивает текст')) : null,
+      rewardAction(r.id) ? h('span', null, icon('bolt'), T('действие «{0}»', [rewardAction(r.id).name])) : null,
       r.cooldown_sec ? h('span', null, icon('clock'), T('не чаще 1 раза в {0} с', [r.cooldown_sec])) : null,
       !hasMediaSet(r) ? h('span', { class: 'miss' }, icon('alert'), T('медиафайл не выбран')) : null);
     var toggleOpen = function () { rewardOpen[r.id] = !rewardOpen[r.id]; renderRewards(); };
@@ -716,7 +1717,9 @@
       h('div', { class: 'field' }, h('label', { text: T('Звук (основной файл)') }), media),
       h('div', { class: 'field' }, h('label', { text: T('Видео / GIF / картинка') }), video, h('span', { class: 'hint', text: T('В режиме «С видео» у видео играет его собственный звук') })),
       chromaField,
-      h('div', { class: 'field' }, h('label', { text: T('Звук к видео/GIF (необязательно)') }), sound)));
+      h('div', { class: 'field' }, h('label', { text: T('Звук к видео/GIF (необязательно)') }), sound),
+      rewardActionField(r)));
+
     body.appendChild(h('div', { class: 'col' }, h('h3', { text: T('Как показывать') }),
       h('div', { class: 'field' }, h('label', { text: T('Громкость') }), h('div', { class: 'range-row' }, vol, volLabel)),
       h('div', { class: 'form-grid' },
@@ -2396,7 +3399,153 @@
         h('li', null, h('b', { text: T('Переключитесь. ') }), T('В {0} скройте (значок глаза) источник TriggerFyre во всех сценах, затем в боте включите плитку «Режим» на Пульте. Откат: снова выключить «Режим» и показать источник TriggerFyre.', [appShort()])),
         h('li', null, h('b', { text: T('Отключите TriggerFyre ') }), T('(после 2–3 удачных стримов): удалите его источник из OBS и отключите доступ в twitch.tv → «Настройки» → «Подключения».'))),
       h('div', { class: 'infobox', style: 'margin-top:8px' },
-        h('p', { style: 'margin:0' }, h('b', { text: T('Чего нет в боте: ') }), T('чат-команд, действий в OBS (смена сцены, показ источника, фильтры), случайного выбора файла и «% шанса», лимита срабатываний, своего положения для каждой награды. Бот работает только с наградами за баллы канала.')))]));
+        h('p', { style: 'margin:0' }, h('b', { text: T('Чего нет в боте: ') }), T('случайного выбора файла и «% шанса», лимита срабатываний, своего положения для каждой награды.')))]));
+  }
+
+  var R = null;                                   // ответ GET /api/remote
+  var ownerLink = null;
+  var remoteBusy = false;
+  function loadRemote() {
+    return api('GET', '/api/remote').then(function (r) { R = r; if (page === 'remote') renderRemote(); }, function (e) { toast(e.message, 'bad'); });
+  }
+  function remoteSet(r) { R = r; if (page === 'remote') renderRemote(); }
+  /** «был 5 мин назад» для устройств и помощников. */
+  function remoteAgo(ts) {
+    if (!ts) return T('ещё не подключался');
+    var s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+    if (s < 60) return T('был {0} с назад', [s]);
+    if (s < 3600) return T('был {0} мин назад', [Math.round(s / 60)]);
+    if (s < 86400) return T('был {0} ч назад', [Math.round(s / 3600)]);
+    return T('был {0} дн назад', [Math.round(s / 86400)]);
+  }
+
+  /** QR-код ссылки на <canvas>: рисуется здесь же (vendor/qrcodegen.js), ссылка никуда не отправляется. */
+  function qrCanvas(text, big) {
+    var cv = h('canvas', { class: big ? 'qr qr-big' : 'qr', role: 'img', 'aria-label': T('QR-код для входа в пульт') });
+    try {
+      var q = window.qrcodegen.encodeText(text, 'M');
+      // Крупно и целыми пикселями на модуль: мелкий код телефон с экрана не читает (проверено 23.11).
+      var border = 4, n = q.size, scale = Math.max(6, Math.floor((big ? 640 : 320) / (n + border * 2)));
+      cv.width = cv.height = (n + border * 2) * scale;
+      var c = cv.getContext('2d');
+      c.fillStyle = '#ffffff'; c.fillRect(0, 0, cv.width, cv.height);
+      c.fillStyle = '#000000';
+      for (var y = 0; y < n; y++) for (var x = 0; x < n; x++) if (q.getModule(x, y)) c.fillRect((x + border) * scale, (y + border) * scale, scale, scale);
+    } catch (e) {
+      return h('p', { class: 'small warn-text', text: T('Не удалось нарисовать QR-код. Скопируйте ссылку.') });
+    }
+    return cv;
+  }
+  function copyToClipboard(value, done) {
+    (navigator.clipboard ? navigator.clipboard.writeText(value) : Promise.reject()).then(function () { toast(done, 'ok'); }, function () {
+      var ta = h('textarea', { readonly: true, style: 'position:fixed;opacity:0', value: value });
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); toast(done, 'ok'); } catch (e) { toast(T('Не удалось скопировать'), 'bad'); }
+      ta.remove();
+    });
+  }
+  /** Ссылка с замазанным секретом (полная — только в буфере и в QR). */
+  function maskedLink(url) { return url.replace(/#t=.*$/, '') + '#' + T('[секрет]'); }
+
+  function remoteMakeLink() {
+    if (remoteBusy) return;
+    remoteBusy = true;
+    act(post('/api/remote/link', { role: 'owner' })).then(function (r) {
+      remoteBusy = false;
+      ownerLink = r.url;
+      loadRemote();
+    }, function () { remoteBusy = false; });
+  }
+  function qrBlock() {
+    var url = ownerLink;
+    var hasOwner = !!(R && R.devices.some(function (d) { return d.role === 'owner'; }));
+    if (!url) {
+      return h('div', { class: 'remote-qrwrap' },
+        h('div', { class: 'remote-qrempty' }, icon('phone'), h('span', { class: 'small muted', text: hasOwner ? T('Ссылка показывается один раз. Нажмите «Новая ссылка», чтобы получить QR-код снова.') : T('Нажмите кнопку, чтобы получить QR-код.') })),
+        h('div', { class: 'row' }, h('button', { class: 'primary', text: hasOwner ? T('Новая ссылка') : T('Показать QR-код'),
+          onclick: function () {
+            if (hasOwner && !confirm(T('Сделать новую ссылку? Старая ссылка (и телефон, открытый по ней) перестанет работать.'))) return;
+            remoteMakeLink();
+          } })));
+    }
+    return h('div', { class: 'remote-qrwrap' },
+      h('div', { class: 'remote-qrrow' },
+        h('div', { class: 'remote-qrcol' },
+          qrCanvas(url),
+          btn('search', T('Показать крупно'), { onclick: function () {
+            modal(T('Наведите камеру телефона'), qrCanvas(url, true), [h('button', { class: 'primary', text: T('Закрыть'), onclick: closeModal })]);
+          } })),
+        h('div', { class: 'remote-qrside' },
+          h('b', { text: T('Наведите камеру телефона') }),
+          h('p', { class: 'hint', text: T('Телефон должен быть в той же домашней сети, что и компьютер (компьютер может быть на проводе). Гостевой Wi-Fi не подойдёт.') }),
+          h('span', { class: 'mono small muted remote-url', text: maskedLink(url) }),
+          h('div', { class: 'row' },
+            btn('copy', T('Скопировать ссылку'), { onclick: function () { copyToClipboard(url, T('Ссылка скопирована')); } }),
+            h('button', { class: 'danger', text: T('Новая ссылка'), onclick: function () {
+              if (confirm(T('Сделать новую ссылку? Старая ссылка (и телефон, открытый по ней) перестанет работать.'))) remoteMakeLink();
+            } })),
+          h('p', { class: 'hint', text: T('«Новая ссылка» — старая сразу перестаёт работать.') }))));
+  }
+
+  function remoteWifiCard() {
+    var L = R.listener, on = R.wifiOn;
+    var tag = on ? (L.running ? h('span', { class: 'badge ok', text: T('включён') }) : h('span', { class: 'badge bad', text: T('не запущен') })) : h('span', { class: 'badge', text: T('выключен') });
+    var kids = [h('div', { class: 'card-head' }, h('h2', null, T('По Wi-Fi'), tag))];
+    kids.push(opt(T('Пульт по Wi-Fi включён'), T('Выключено — бот снова виден только с этого компьютера.'),
+      toggle(on, function (v, inp) {
+        inp.disabled = true;
+        act(api('PUT', '/api/remote', { wifiOn: v })).then(function (r) {
+          if (!v) { ownerLink = null; }
+          else toast(T('Если Windows спросит про сеть — выберите «Частные сети».'), 'ok');
+          remoteSet(r);
+        }, function () { inp.checked = !v; inp.disabled = false; });
+      }, T('Пульт по Wi-Fi включён'))));
+    if (L.error) kids.push(h('div', { class: 'warnbox bad', role: 'alert' }, h('b', { text: T('Пульт не запустился: ') }), L.error));
+    if (R.ips.length > 1 || R.bindIp !== 'auto') {
+      var sel = h('select', { 'aria-label': T('Сеть') }, h('option', { value: 'auto', text: T('Домашняя сеть (автоматически)') }),
+        R.ips.map(function (i) { return h('option', { value: i.ip, text: i.name + ' — ' + i.ip }); }));
+      sel.value = R.bindIp === 'auto' || R.ips.some(function (i) { return i.ip === R.bindIp; }) ? R.bindIp : 'auto';
+      sel.addEventListener('change', function () {
+        ownerLink = null;
+        act(api('PUT', '/api/remote', { bindIp: sel.value })).then(remoteSet, function () { loadRemote(); });
+      });
+      kids.push(opt(T('Сеть'), T('Если у компьютера несколько сетей, выберите домашний Wi-Fi или провод.'), sel));
+    }
+    if (on && L.running) kids.push(qrBlock());
+    else if (!on) kids.push(h('p', { class: 'hint', text: T('Включите пульт, чтобы получить QR-код для телефона.') }));
+    kids.push(h('div', { class: 'warnbox' }, T('При первом включении Windows спросит разрешение для сети — выберите «Частные сети».')));
+    return h('div', { class: 'card remote-card' }, kids);
+  }
+
+  function remoteWhoCard() {
+    var rows = [];
+    R.devices.forEach(function (d) {
+      rows.push(h('div', { class: 'remote-who' },
+        h('span', null, h('b', { text: T('Вы') }), ' · ', T('телефон'), ' · Wi-Fi'),
+        d.online ? h('span', { class: 'badge ok', text: T('на связи') }) : h('span', { class: 'small muted', text: remoteAgo(d.lastSeenAt) }),
+        h('button', { class: 'small', text: T('Отключить'), onclick: function () {
+          if (!confirm(T('Отключить это устройство? Оно больше не сможет управлять ботом.'))) return;
+          ownerLink = null;
+          act(post('/api/remote/devices/' + encodeURIComponent(d.id) + '/revoke'), T('Устройство отключено')).then(remoteSet);
+        } })));
+    });
+    return h('div', { class: 'card remote-card' },
+      h('div', { class: 'card-head' }, h('h2', { text: T('Кто подключён') })),
+      rows.length ? h('div', { class: 'remote-whol' }, rows) : h('p', { class: 'muted', text: T('Пока никто не подключён.') }),
+      h('p', { class: 'hint', text: T('Каждое подключение видно здесь. Отключить — и человек больше не сможет управлять, пока вы не пригласите снова.') }));
+  }
+  function renderRemote() {
+    var root = clear($('page-remote'));
+    root.appendChild(pageHead(T('Пульт с телефона'), T('Управляйте ботом с телефона, пока играете: кнопки Пульта, «Момент!», очередь оповещений.')));
+    if (!R) { root.appendChild(h('p', { class: 'muted', text: T('Загрузка…') })); loadRemote(); return; }
+    root.appendChild(h('div', { class: 'grid remote-grid' }, remoteWifiCard(), remoteWhoCard()));
+  }
+  function remoteWsUpdate(r) {
+    R = r;
+    if (page !== 'remote') return;
+    var ae = document.activeElement;
+    if (ae && $('page-remote').contains(ae) && ae.tagName === 'SELECT') return; // не мешаем выбору сети
+    renderRemote();
   }
 
   // ---------------- старт ----------------

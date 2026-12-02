@@ -34,8 +34,16 @@ import { writeStatsLoaders, type StatsLoaders } from './overlay-loader.ts';
 import { Counters } from './counters.ts';
 import { Telegram, summaryText, type TelegramChat } from './telegram.ts';
 import { createBackup, takeRestoreDone } from './backup.ts';
+import { Actions, obsInventory, type ObsInventory } from './actions.ts';
+import { Ffmpeg } from './ffmpeg.ts';
+import { Whisper } from './whisper.ts';
+import { Moments, SCOPE_CLIPS } from './moments.ts';
+
+import { RemoteStore } from './remote-store.ts';
+import { RemoteLan } from './server/remote.ts';
 
 export interface AppOptions {
+  remotePort?: number;
   paths: Paths;
   logger: Logger;
   store: SecureStore;
@@ -74,6 +82,12 @@ export interface AppOptions {
   telegramBase?: string;
   /** Google OAuth и YouTube Data API (тесты: мок-сервер), интервалы опроса чата YouTube. */
   googleOauthBase?: string;
+  /** 2.3.0: скачивание ffmpeg и где искать ffmpeg кроме своей папки (тесты). */
+  ffmpegTransport?: Transport;
+  ffmpegPathDirs?: string[];
+  whisperTransport?: Transport;
+  momentSaveDelayMs?: number;
+  momentReplayWaitMs?: number;
   youtubeApiBase?: string;
   youtubeSearchMs?: number;
   youtubePollMs?: number;
@@ -84,6 +98,8 @@ export interface AppOptions {
  * Используется и в main.ts, и в интеграционных тестах.
  */
 export class App extends EventEmitter {
+  readonly remote: RemoteStore;
+  readonly remoteLan: RemoteLan;
   readonly opts: AppOptions;
   readonly db: Db;
   readonly log: ScopedLogger;
@@ -105,6 +121,11 @@ export class App extends EventEmitter {
   readonly chat: ChatBuffer;
   readonly youtubeAuth: YouTubeAuth;
   readonly youtube: YouTubeChat;
+  private stopping = false;
+  readonly actions: Actions;
+  readonly ffmpeg: Ffmpeg;
+  readonly whisper: Whisper;
+  readonly moments: Moments;
   readonly kickChat: KickChat;
   readonly vkLiveChat: VkLiveChat;
   /** Файлы-загрузчики дока и overlay статистики (пусто, если записать не удалось). */
@@ -134,7 +155,7 @@ export class App extends EventEmitter {
       store: opts.store, log: opts.logger.child('auth'), fetchFn: opts.fetchFn, idBase: opts.idBase,
       getClientId: () => this.db.getSettings().clientId,
       wantManage: () => this.db.getSettings().allowManageRewards,
-      optionalScopes: () => [...STATS_SCOPES, ...CHAT_SCOPES],
+      optionalScopes: () => [...STATS_SCOPES, ...CHAT_SCOPES, SCOPE_CLIPS],
     });
     this.helix = new HelixClient(this.auth, opts.logger.child('helix'), { fetchFn: opts.fetchFn, base: opts.helixBase });
     this.media = new MediaLibrary(this.db, opts.paths.mediaDir);
@@ -162,11 +183,24 @@ export class App extends EventEmitter {
     });
     this.tts = new TtsEngine({ dir: path.join(opts.paths.dataDir, 'tts'), log: opts.logger.child('tts'), run: opts.ttsRun, piper: this.piper, runPiper: opts.piperRun });
     this.queue = new PlaybackQueue(this.hub, () => this.db.getSettings(), opts.logger.child('queue'), (item) => this.prepareItem(item));
+    // 2.2.0: действия в OBS (OBS — через то же подключение, что у статистики).
+    this.actions = new Actions({
+      log: opts.logger.child('actions'), journal: (l, t, m) => this.journal(l, t, m),
+      obs: () => (this.db.getSettings().streamApp === 'obs' ? this.stats.obs : null),
+      isLive: () => this.stats.isLive(),
+      sendChat: (text, to) => this.sendChat(text, to),
+      playMedia: (id, percent) => {
+        const m = this.db.getMedia(id);
+        return m ? this.router.testMedia(m, percent) : { ok: false, error: 'Файл удалён из медиатеки' };
+      },
+      load: () => this.db.getMeta('actions'), save: (json) => this.db.setMeta('actions', json),
+    });
     this.router = new RedemptionRouter({
       db: this.db, media: this.media, queue: this.queue, log: opts.logger.child('router'),
       helix: () => (this.auth.state.status === 'ok' ? this.helix : null),
       broadcasterId: () => this.auth.user?.id || null,
       journal: (l, t, m) => this.journal(l, t, m),
+      actions: this.actions,
     });
 
     this.stats = new StreamStats({
@@ -192,6 +226,9 @@ export class App extends EventEmitter {
       obsHost: opts.obsHost, obsPollMs: opts.obsPollMs, intervals: opts.statsIntervals,
     });
 
+    this.remote = new RemoteStore({ load: () => this.db.getMeta('remote'), save: json => this.db.setMeta('remote', json) });
+    this.remoteLan = new RemoteLan(this);
+    this.remote.on('change', () => this.pushRemote());
     this.counters = new Counters({ load: () => this.db.getMeta('counters'), save: (json) => this.db.setMeta('counters', json) });
     this.telegram = new Telegram({ fetchFn: opts.fetchFn, base: opts.telegramBase });
 
@@ -214,6 +251,26 @@ export class App extends EventEmitter {
       onBan: (cid) => this.chat.removeUser('youtube', cid),
       units: { load: () => this.youtubeUnits(), add: (n) => this.spendYoutube(n) },
       searchMs: opts.youtubeSearchMs, minPollMs: opts.youtubePollMs,
+    });
+
+    // 2.3.0: моменты и шортсы.
+    this.ffmpeg = new Ffmpeg({ dir: path.join(opts.paths.dataDir, 'ffmpeg'), log: opts.logger.child('ffmpeg'), transport: opts.ffmpegTransport, pathDirs: opts.ffmpegPathDirs });
+    this.whisper = new Whisper({ dir: path.join(opts.paths.dataDir, 'whisper'), log: opts.logger.child('whisper'), transport: opts.whisperTransport });
+    this.moments = new Moments({
+      log: opts.logger.child('moments'), journal: (l, t, m) => { if (!this.stopping) this.journal(l, t, m); }, dataDir: opts.paths.dataDir,
+      load: () => this.db.getMeta('moments'), save: (json) => this.db.setMeta('moments', json),
+      isLive: () => this.stats.isLive(), stream: () => this.stats.sessionInfo(),
+      obs: () => (this.db.getSettings().streamApp === 'obs' ? this.stats.obs : null),
+      marker: async (description) => {
+        const user = this.auth.user;
+        if (!user?.id || this.auth.state.status !== 'ok' || !this.auth.hasScope(SCOPE_MARKERS)) throw new Error('нет разрешения ставить метки');
+        const m = await this.helix.createStreamMarker(user.id, description);
+        this.stats.noteMarker(Number(m?.position_seconds) || 0);
+        return Number(m?.position_seconds) || 0;
+      },
+      clip: () => this.createClip(),
+      channel: () => (this.auth.state.status === 'ok' ? this.auth.user?.login ?? '' : ''),
+      ffmpeg: this.ffmpeg, whisper: this.whisper, saveDelayMs: opts.momentSaveDelayMs, replayWaitMs: opts.momentReplayWaitMs,
     });
 
     const incomingChat = {
@@ -470,6 +527,13 @@ ${summaryText(last, this.lang)}` : head);
       theme: s.panelTheme,
       // 1.9.0: счётчики (кнопки в доке, числа на экране стрима).
       counters: this.counters.all(),
+      // 2.3.0: кнопка «Момент!» и сколько моментов за стрим.
+      moments: this.momentsDock(),
+      // 2.2.0: кнопки действий в OBS и что идёт сейчас.
+      actions: {
+        buttons: this.actions.all().filter((a) => a.button && a.enabled).map((a) => ({ id: a.id, name: a.name, color: a.color })),
+        runs: this.actions.runsView(),
+      },
       counterOverlay: { style: s.counterStyle, scale: s.counterScale },
       overlay: {
         fields: s.statsOverlayFields.split(',').filter(Boolean), layout: s.statsOverlayLayout, style: s.statsOverlayStyle,
@@ -477,6 +541,93 @@ ${summaryText(last, this.lang)}` : head);
       },
     };
   }
+
+  // ---------------- Моменты и шортсы (2.3.0) ----------------
+
+  /** Видео моментов: связь с OBS — только пока идёт эфир (по данным Twitch или открытого дока). */
+  syncMomentsObs(): void {
+    if (this.stopping) return;
+    this.stats.keepObs('moments', this.moments.needsObs() && this.stats.isLive());
+  }
+
+  /** Клип на Twitch (последние секунды эфира). */
+  private async createClip(): Promise<{ id: string; url: string }> {
+    const user = this.auth.user;
+    if (!user?.id || this.auth.state.status !== 'ok') throw new Error('Бот не вошёл в Twitch');
+    if (!this.auth.hasScope(SCOPE_CLIPS)) throw new Error('нет разрешения создавать клипы — «Настройки» → «Войти заново»');
+    try {
+      const r = await this.helix.request<{ data: Array<{ id: string; edit_url: string }> }>('POST', '/clips', { broadcaster_id: user.id });
+      const id = r.data?.[0]?.id;
+      if (!id) throw new Error('Twitch не вернул клип');
+      return { id, url: `https://clips.twitch.tv/${id}` };
+    } catch (e) {
+      if (e instanceof HelixError && e.status === 404) throw new Error('клип можно сделать только во время эфира');
+      if (e instanceof HelixError && (e.status === 401 || e.status === 403)) throw new Error('нет разрешения создавать клипы — «Настройки» → «Войти заново»');
+      throw e;
+    }
+  }
+
+  momentsView() {
+    const list = this.moments.all();
+    const cur = this.stats.sessionInfo();
+    const hist = this.stats.history(60);
+    const ids = [...new Set(list.map((m) => m.stream))];
+    const streams = ids.map((id) => {
+      if (cur && id === cur.id) return { id, startedAt: cur.startedAt, endedAt: null as number | null, live: true };
+      const h = hist.find((x) => x.id === id);
+      const mine = list.filter((m) => m.stream === id);
+      return { id, startedAt: h?.startedAt ?? Math.min(...mine.map((m) => m.at)), endedAt: h?.endedAt ?? Math.max(...mine.map((m) => m.at)), live: false };
+    });
+    const ff = this.ffmpeg.status();
+    const wh = this.whisper.status();
+    return {
+      cfg: this.moments.config(), list: list.slice(0, 300), shorts: this.moments.allShorts(), job: this.moments.job, streams,
+      ffmpeg: { ...ff, step: ff.step ? tr(ff.step, this.lang) : '' },
+      whisper: { ...wh, step: wh.step ? tr(wh.step, this.lang) : '' },
+      app: this.db.getSettings().streamApp, obs: this.stats.obs.state, live: this.stats.isLive(),
+      channel: this.auth.state.status === 'ok' ? this.auth.user?.login ?? '' : '',
+      canClip: this.auth.hasScope(SCOPE_CLIPS), canMarker: this.auth.hasScope(SCOPE_MARKERS),
+    };
+  }
+
+  /** Для дока: кнопка «Момент!» и моменты этого стрима. */
+  private momentsDock() {
+    const cur = this.stats.sessionInfo();
+    const cfg = this.moments.config();
+    const mine = cur ? this.moments.all().filter((m) => m.stream === cur.id) : [];
+    return { button: cfg.manual, count: mine.length, last: mine.slice(0, 3).map((m) => ({ id: m.id, reason: m.reason, offset: m.offset, detail: m.detail, video: m.videoState })) };
+  }
+
+  // ---------------- Действия в OBS (2.2.0) ----------------
+
+  private inventoryCache: { at: number; data: ObsInventory } | null = null;
+
+  actionsView() {
+    const s = this.db.getSettings();
+    return {
+      list: this.actions.all(), safety: this.actions.getSafety(), runs: this.actions.runsView(), history: this.actions.historyView(),
+      obs: { app: s.streamApp, state: this.stats.obs.state, message: this.stats.obs.message ? tr(this.stats.obs.message, this.lang) : '', version: this.stats.obs.version },
+    };
+  }
+
+  /** Сцены, источники и фильтры OBS для выпадающих списков (кэш 5 с). */
+  async obsInventory(): Promise<ObsInventory> {
+    if (this.db.getSettings().streamApp !== 'obs') throw new Error('Действия в OBS работают только с OBS Studio');
+    if (this.stats.obs.state !== 'ok') throw new Error('Нет связи с OBS');
+    if (this.inventoryCache && Date.now() - this.inventoryCache.at < 5000) return this.inventoryCache.data;
+    const data = await obsInventory(this.stats.obs);
+    this.inventoryCache = { at: Date.now(), data };
+    return data;
+  }
+
+  /** Подключиться к OBS, пока открыта страница «Действия» (чтобы выбрать сцены ещё до первого действия). */
+  wantObsFor(ms: number): void {
+    this.stats.keepObs('page', true);
+    if (this.obsWantTimer) clearTimeout(this.obsWantTimer);
+    this.obsWantTimer = setTimeout(() => { this.obsWantTimer = null; this.stats.keepObs('page', false); }, ms);
+    this.obsWantTimer.unref();
+  }
+  private obsWantTimer: NodeJS.Timeout | null = null;
 
   // ---------------- Общий чат (2.1.0) ----------------
 
@@ -600,10 +751,41 @@ ${summaryText(last, this.lang)}` : head);
     this.youtubeAuth.on('logged_in', () => { this.youtube.reset(); this.youtube.kick(); this.journal('info', 'chat', `Чат YouTube: вход выполнен (${this.youtubeAuth.state.status === 'ok' ? this.youtubeAuth.state.channel : ''})`); });
     this.youtubeAuth.on('logged_out', () => { this.youtube.reset(); this.youtube.kick(); });
     this.youtube.on('state', () => this.pushChatStatus());
+    this.chat.on('add', (m: ChatMessage) => {
+      if (m.platform !== 'twitch' && m.platform !== 'youtube') return;
+      this.actions.onChat(m);
+      this.moments.onChat(m);
+    });
+    this.moments.on('change', () => {
+      this.syncMomentsObs();
+      this.hub.broadcastPanel({ type: 'moments', moments: this.momentsView() });
+      if (this.hub.statsClientCount > 0) this.hub.broadcastStats(this.statsPayload());
+    });
+    this.ffmpeg.on('status', (st: { installed: boolean; busy: boolean; error: string }) => {
+      if (!st.busy && st.error) this.journal('error', 'moment', `ffmpeg не установлен: ${st.error}`);
+      if (!st.busy && st.installed) void this.moments.fillThumbs();
+      this.hub.broadcastPanel({ type: 'moments', moments: this.momentsView() });
+    });
+    this.whisper.on('status', (st: { installed: boolean; busy: boolean; error: string }) => {
+      if (!st.busy && st.error) this.journal('error', 'moment', `Распознавание речи не установлено: ${st.error}`);
+      else if (!st.busy && st.installed) this.journal('info', 'moment', 'Распознавание речи установлено — субтитры в редакторе шортса');
+      this.hub.broadcastPanel({ type: 'moments', moments: this.momentsView() });
+    });
+    // Эфир начался в OBS (или бот подключился посреди эфира) — включить буфер повтора для видео моментов.
+    this.stats.obs.on('stream', (on: boolean) => { if (on) void this.moments.ensureReplay(); });
+    this.stats.obs.on('state', (st: string) => { if (st === 'ok' && this.stats.isLive()) void this.moments.ensureReplay(); });
+
+    this.actions.on('change', () => {
+      if (this.stopping) return;
+      this.stats.keepObs('actions', this.actions.needsObs());
+      this.hub.broadcastPanel({ type: 'actions', actions: this.actionsView() });
+      if (this.hub.statsClientCount > 0) this.hub.broadcastStats(this.statsPayload());
+    });
+    this.stats.obs.on('state', () => { if (this.stopping) return; this.inventoryCache = null; this.hub.broadcastPanel({ type: 'actions', actions: this.actionsView() }); });
 
     this.hub.getStatsPayload = () => this.statsPayload();
     this.hub.onStatsClients = (n) => this.stats.setClients(n);
-    this.stats.on('update', () => this.hub.broadcastStats(this.statsPayload()));
+    this.stats.on('update', () => { if (this.stopping) return; this.syncMomentsObs(); this.hub.broadcastStats(this.statsPayload()); });
     this.stats.obs.on('state', (st: string, msg: string) => {
       if (st === 'auth_failed') this.journal('warn', 'obs', `${msg}. Проверьте пароль в «OBS / Streamlabs» → «Подключение к OBS».`);
     });
@@ -635,6 +817,7 @@ ${summaryText(last, this.lang)}` : head);
       }
       const st = msg.metadata?.subscription_type;
       if (st === 'stream.online' || st === 'stream.offline') this.queueRewardsLive(st === 'stream.online');
+      if (st === 'stream.online' || st === 'stream.offline') setTimeout(() => this.syncMomentsObs(), 0);
       if (st === 'channel.raid' && this.db.getSettings().autoShoutout) {
         const ev = (msg.payload.event ?? {}) as { from_broadcaster_user_id?: string; from_broadcaster_user_name?: string };
         // Через несколько секунд: рейдеры успевают зайти и увидеть карточку.
@@ -643,6 +826,7 @@ ${summaryText(last, this.lang)}` : head);
             .catch((e) => this.journal('warn', 'shoutout', `Шаутаут ${ev.from_broadcaster_user_name ?? ''}: ${(e as Error).message}`));
         }, this.opts.shoutoutDelayMs ?? 5000).unref();
       }
+      if (st === 'channel.raid' || st === 'channel.subscription.gift') this.moments.onEvent(st, (msg.payload.event ?? {}) as Record<string, unknown>);
       if (STATS_EVENT_TYPES.has(st)) { this.stats.handleNotification(msg); return; }
       if (CHAT_EVENT_TYPES.has(st)) {
         if (this.db.getSettings().chatTwitch || st !== 'channel.chat.message') applyTwitchChatEvent(this.chat, st, (msg.payload.event ?? {}) as Record<string, unknown>);
@@ -651,7 +835,10 @@ ${summaryText(last, this.lang)}` : head);
       if (msg.metadata?.subscription_type === 'channel.channel_points_custom_reward_redemption.add') {
         const ev = (msg.payload.event ?? {}) as { id?: string; user_name?: string; user_login?: string; reward?: { title?: string } };
         // Повторная доставка того же погашения в ленту не попадает.
-        if (ev.id && !this.db.hasRedemption(ev.id)) this.stats.noteRedemption(String(ev.user_name || ev.user_login || ''), String(ev.reward?.title ?? ''));
+        if (ev.id && !this.db.hasRedemption(ev.id)) {
+          this.stats.noteRedemption(String(ev.user_name || ev.user_login || ''), String(ev.reward?.title ?? ''));
+          if (this.db.getSettings().mode !== 'observe') this.moments.onRedemption(String((ev.reward as { id?: string } | undefined)?.id ?? ''), String(ev.reward?.title ?? ''), String(ev.user_name || ev.user_login || ''));
+        }
       }
       this.router.handleNotification(msg);
     });
@@ -747,7 +934,41 @@ ${summaryText(last, this.lang)}` : head);
     this.db.updateSettings({ [key]: ENC_PREFIX + enc });
   }
 
+  remoteView() {
+    const v = this.remote.view();
+    const st = this.remoteLan.status();
+    return { ...v, devices: v.devices.map((d) => ({ ...d, online: d.lastSeenAt > Date.now() - 45000 })), listener: st, port: st.port || this.remoteLan.wantedPort(), ips: this.remoteLan.ips };
+  }
+
+  pushRemote(): void { this.hub.broadcastPanel({ type: 'remote', remote: this.remoteView() }); }
+
+  /** Настройки пульта из панели: wifiOn, bindIp. Включение и выключение сервера применяются сразу. */
+  async setRemoteConfig(b: Record<string, unknown>) {
+    if (b.bindIp !== undefined && b.bindIp !== 'auto') await this.remoteLan.refreshAddresses();
+    if (b.bindIp !== undefined && b.bindIp !== 'auto' && !this.remoteLan.ips.some(x => x.ip === b.bindIp)) throw new Error('Этого сетевого адреса нет на компьютере');
+    this.remote.setConfig({ wifiOn: b.wifiOn, bindIp: b.bindIp });
+    await this.remoteLan.apply();
+    return this.remoteView();
+  }
+
+  /**
+   * Новая ссылка для телефона: ключ показывается ТОЛЬКО в этом ответе (в базе — его хеш). Ссылка владельца заменяет прежнюю.
+   * Ключ стоит в части адреса после «#»: браузер не отправляет её серверу, она не попадает ни в журналы, ни в Referer.
+   */
+  async remoteLink(role: 'owner', name?: string, ip?: string) {
+    if (!this.remote.wifiOn) throw new Error('Сначала включите «Пульт по Wi-Fi»');
+    const st = this.remoteLan.status();
+    if (!st.running) throw new Error(st.error || 'Пульт по Wi-Fi не запущен');
+    if (ip !== undefined && ip !== st.host) throw new Error('Этого сетевого адреса нет на компьютере');
+    const pick = st.host;
+    if (!pick) throw new Error('Не найден адрес компьютера в домашней сети. Проверьте, что компьютер подключён к роутеру.');
+    const { device, token, replaced } = this.remote.createDevice(role, name);
+    this.journal('info', 'remote', replaced.length ? 'Создана ссылка пульта для стримера (прежняя ссылка отключена)' : 'Создана ссылка пульта для стримера');
+    return { id: device.id, role, name: device.name, ip: pick, port: st.port, url: `http://${pick}:${st.port}/r#t=${token}` };
+  }
+
   async start(): Promise<void> {
+    await this.remoteLan.apply();
     await this.loadSecrets();
     this.refreshLoader();
     await this.auth.init();
@@ -769,10 +990,14 @@ ${summaryText(last, this.lang)}` : head);
     const s = this.db.getSettings();
     this.db.cleanup(s.historyRetentionDays);
     this.tts.cleanup();
-    this.cleanupTimer = setInterval(() => { try { this.db.cleanup(this.db.getSettings().historyRetentionDays); } catch { /* */ } this.tts.cleanup(); }, 6 * 3600_000);
+    this.cleanupTimer = setInterval(() => { try { this.db.cleanup(this.db.getSettings().historyRetentionDays); } catch { /* */ } this.tts.cleanup(); this.moments.cleanup(); }, 6 * 3600_000);
+    this.moments.cleanup();
+    this.syncMomentsObs();
+
     this.cleanupTimer.unref();
     const restored = takeRestoreDone(this.opts.paths.dataDir);
     if (restored) this.journal('info', 'backup', `Данные восстановлены из резервной копии от ${new Date(restored.createdAt).toLocaleString('ru-RU')} (версия ${restored.version}, медиафайлов: ${restored.mediaFiles}). Прежние данные сохранены в папке restore-previous.`);
+    this.stats.keepObs('actions', this.actions.needsObs());
     this.journal('info', 'startup', `Бот запущен (версия ${APP_VERSION})`);
     if (!this.opts.noAutoUpdateCheck) this.updater.startAuto(() => this.db.getSettings().autoUpdateCheck);
   }
@@ -907,7 +1132,15 @@ ${summaryText(last, this.lang)}` : head);
   }
 
   async stop(): Promise<void> {
+    this.stopping = true;
+    this.moments.stop();
+    this.ffmpeg.removeAllListeners('status');
+    this.whisper.removeAllListeners('status');
+    await this.remoteLan.close();
     if (this.cleanupTimer) clearInterval(this.cleanupTimer);
+    if (this.obsWantTimer) clearTimeout(this.obsWantTimer);
+    // Действия в OBS: вернуть всё как было, пока связь с OBS ещё есть.
+    if (this.actions.busy) await this.actions.stopAll().catch((e) => this.log.warn('Действия: возврат при остановке не удался', e));
     this.updater.stop();
     this.stats.stop();
     this.youtube.stop();

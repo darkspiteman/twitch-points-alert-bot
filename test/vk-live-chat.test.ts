@@ -56,3 +56,33 @@ test('VK ignores obsolete responses and rejects arbitrary endpoints', async t =>
   chat.stop();
   assert.equal(chat.state.status, 'off');
 });
+
+test('VK keeps smile names in plain text and renders only safe smile images', async t => {
+  const name = 'DemoSmile';
+  const mediumUrl = 'https://images.live.vkvideo.ru/smile/demo/icon/size/medium';
+  const smile = { type: 'smile', name, mediumUrl };
+  const page = [
+    { ...row(1), data: [smile] },
+    { ...row(2), data: [...row(2).data, smile, ...row(2).data] },
+    { ...row(3), data: [{ ...smile, mediumUrl: 'https://example.org/icon.png' }] }
+  ];
+  const messages: ChatMessage[] = [];
+  let history = true;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: history ? [] : page }));
+  const chat = new VkLiveChat({ channel: () => 'demo', enabled: () => true,
+    onMessage: message => messages.push(message), onState() {} });
+  t.after(() => chat.stop());
+  chat.start();
+  await tick();
+  history = false;
+  t.mock.timers.tick(3000);
+  await tick();
+
+  const image = { t: name, e: mediumUrl };
+  assert.deepEqual(messages.map(({ text, parts }) => ({ text, parts })), [
+    { text: name, parts: [image] },
+    { text: 'hello' + name + 'hello', parts: [{ t: 'hello' }, image, { t: 'hello' }] },
+    { text: name, parts: [{ t: name }] }
+  ]);
+});

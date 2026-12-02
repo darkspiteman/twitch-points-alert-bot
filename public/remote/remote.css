@@ -1,0 +1,5 @@
+:root { color-scheme: dark; font: 1rem/1.5 system-ui,sans-serif; background: #171820; color: #f5f4fb; }
+main { max-width: 32rem; margin: auto; padding: 1rem; }
+button { min-height: 48px; margin: .25rem; padding: .6rem 1rem; background: #343643; color: inherit; border: 1px solid #838596; border-radius: .55rem; font: inherit; }
+#moment { width: 100%; background: #59429b; font-weight: bold; }
+button:focus-visible { outline: 3px solid white; }

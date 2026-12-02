@@ -51,6 +51,7 @@
   <symbol id="i-lightbulb" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3.5L10.5 13.5M21 3.5l-6.5 17-4-7-7-4z"/></symbol>
   <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9.5h8M8 12.5h5"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></symbol>
   <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12.2L19.5 4M16 7.5l2.5 2.5M14 9.5l1.8 1.8"/></symbol>
 </svg>
 <div class="layout">
@@ -74,6 +75,9 @@
       </div>
       <div class="nav-group">
         <div class="nav-title" data-nav="g-connect">Подключение</div>
+        <a href="#actions" data-page="actions"><svg class="ic" aria-hidden="true"><use href="#i-bolt"/></svg><span data-nav="actions">Действия</span></a>
+        <a href="#moments" data-page="moments"><svg class="ic" aria-hidden="true"><use href="#i-video"/></svg><span data-nav="moments">Моменты</span></a>
+        <a href="#remote" data-page="remote"><svg class="ic" aria-hidden="true"><use href="#i-phone"/></svg><span data-nav="remote">Пульт с телефона</span></a>
         <a href="#obs" data-page="obs"><svg class="ic" aria-hidden="true"><use href="#i-plug"/></svg><span data-nav="obs">OBS / Streamlabs</span></a>
       </div>
       <div class="nav-group">
@@ -99,6 +103,9 @@
     <section id="page-rewards" class="page" hidden></section>
     <section id="page-media" class="page" hidden></section>
     <section id="page-voice" class="page" hidden></section>
+    <section id="page-actions" class="page" hidden></section>
+    <section id="page-moments" class="page" hidden></section>
+    <section id="page-remote" class="page" hidden></section>
     <section id="page-obs" class="page" hidden></section>
     <section id="page-settings" class="page" hidden></section>
     <section id="page-log" class="page" hidden></section>
@@ -108,6 +115,7 @@
 </div>
 <div id="toasts"></div>
 <script src="/panel/i18n.js"></script>
+<script src="/panel/vendor/qrcodegen.js"></script>
 <script src="/panel/app.js"></script>
 </body>
 </html>
