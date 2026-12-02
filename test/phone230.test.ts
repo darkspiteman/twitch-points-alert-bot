@@ -39,7 +39,8 @@ test('phone commands, pairing, revocation and isolation from desktop management'
     },
     actions: { all: () => [{ id: 'visible', enabled: true, button: true, name: 'A' }, { id: 'hidden', enabled: true, button: false }],
       trigger(id: string) { triggered = id; return { ok: true }; } },
-    queue: { setPaused(value: boolean) { paused = value; }, snapshot: () => ({ paused }), length: 0 },
+    stats: { isLive: () => true, view: () => ({ viewers: 0, chatters: null, obs: { bitrateKbps: 10400, droppedPct: 0, health: 'good' } }) },
+    queue: { setPaused(value: boolean) { paused = value; }, snapshot: () => ({ paused, current: null, items: [{ rewardTitle: 'Reward', userName: 'Viewer' }] }), length: 1 },
     moments: { mark() { marks++; } }, log: console };
   let adapters = [{ ip: '127.0.0.1', name: 'test fixture' }];
   const lan = new RemoteLan(app as unknown as App, async () => adapters);
@@ -75,7 +76,10 @@ test('phone commands, pairing, revocation and isolation from desktop management'
   assert.equal((await send('{}')).status, 400);
   assert.deepEqual(await (await send(JSON.stringify({ text: 'Reply', twitch: true }))).json(), { results: [{ platform: 'twitch', ok: true }] });
   assert.equal((await get('/r/api/state','GET',token,{ origin: 'https://other.invalid' })).status, 403);
-  const state = await (await get('/r/api/state')).json() as { actions: unknown[] };
+  const state = await (await get('/r/api/state')).json() as { actions: unknown[]; stream: unknown; next: unknown; current: unknown };
+  assert.deepEqual(state.stream, { live: true, viewers: 0, chatters: null, bitrateKbps: 10400, droppedPct: 0, health: 'good' });
+  assert.deepEqual(state.next, [{ title: 'Reward', user: 'Viewer' }]);
+  assert.equal(state.current, null);
   assert.deepEqual(state.actions, [{ id: 'visible', name: 'A' }]);
   assert.equal((await get('/r/api/action/hidden/run','POST')).status, 404);
   assert.equal((await get('/r/api/action/visible/run','POST')).status, 200);

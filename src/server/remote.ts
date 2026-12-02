@@ -245,7 +245,15 @@ export class RemoteLan {
     }
     if (method === 'GET' && sub === 'state') {
       const actions = a.actions.all().filter(x => x.enabled && x.button).map(x => ({ id: x.id, name: x.name }));
-      reply(res, 200, { lang: a.lang, paused: a.queue.snapshot().paused, count: a.queue.length, actions });
+      const { current, items, paused } = a.queue.snapshot();
+      const { obs, viewers, chatters } = a.stats.view();
+      reply(res, 200, {
+        lang: a.lang, paused, count: a.queue.length, actions,
+        current: current ? { title: current.rewardTitle, user: current.userName } : null,
+        next: items.slice(0, 5).map(item => ({ title: item.rewardTitle, user: item.userName })),
+        stream: { live: a.stats.isLive(), viewers, chatters, bitrateKbps: obs.bitrateKbps,
+          droppedPct: obs.droppedPct, health: obs.health },
+      });
       return;
     }
     if (method !== 'POST') throw new HttpError(404, 'Нет такого метода');

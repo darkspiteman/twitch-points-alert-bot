@@ -12,7 +12,9 @@ let ready = false;
 let reading = false;
 let sending = false;
 let updating = false;
+let pendingCommand = null;
 let lastFeed;
+let lastActions;
 
 async function request(path, method = 'GET', data) {
   const headers = { authorization: 'Bearer ' + token, 'x-tab-request': '1' };
@@ -33,13 +35,12 @@ async function request(path, method = 'GET', data) {
 }
 
 function showView() {
-  const chat = view === 'chat';
-  el('views').hidden = !ready;
-  el('controls').hidden = !ready || chat;
-  el('chat').hidden = !ready || !chat;
-  el('remote-view').setAttribute('aria-pressed', String(!chat));
-  el('chat-view').setAttribute('aria-pressed', String(chat));
-  document.title = el('title').textContent = chat ? t('Чат', 'Chat') : t('Пульт', 'Remote');
+  el('views').hidden = el('broadcast').hidden = !ready;
+  for (const [tab, pane] of [['remote', 'controls'], ['queue', 'queue-pane'], ['chat', 'chat']]) {
+    el(pane).hidden = !ready || view !== tab;
+    el(tab + '-view').setAttribute('aria-pressed', String(view === tab));
+  }
+  document.title = el('title').textContent = el(view + '-view').textContent;
 }
 function selectView(next) {
   view = next;
@@ -47,14 +48,46 @@ function selectView(next) {
   refresh();
 }
 el('remote-view').onclick = () => selectView('remote');
+el('queue-view').onclick = () => selectView('queue');
 el('chat-view').onclick = () => selectView('chat');
 
 function button(node, label, command) {
   node.textContent = label;
   node.onclick = () => update(command);
 }
+function renderStream(stream) {
+  const format = new Intl.NumberFormat(en ? 'en' : 'ru', { maximumFractionDigits: 1 });
+  const number = value => Number.isFinite(value) ? format.format(value) : '—';
+  const viewers = number(stream.viewers);
+  el('live-badge').classList.toggle('live', !!stream.live);
+  el('live-badge').textContent = stream.live ? t('В эфире', 'On air') : t('Не в эфире', 'Offline');
+  el('audience').textContent = t('Зрители', 'Viewers') + ' · ' + viewers;
+  el('viewers-label').textContent = t('Зрители', 'Viewers');
+  el('viewers').textContent = viewers;
+  el('chatters-label').textContent = t('В чате', 'Chatters');
+  el('chatters').textContent = number(stream.chatters);
+  el('bitrate-label').textContent = t('Мбит/с', 'Mbps');
+  el('bitrate').textContent = Number.isFinite(stream.bitrateKbps) ? number(stream.bitrateKbps / 1000) : '—';
+  el('bitrate').dataset.health = stream.health || '';
+  el('drops-label').textContent = t('Потери', 'Dropped');
+  el('drops').textContent = Number.isFinite(stream.droppedPct) ? number(stream.droppedPct) + '%' : '—';
+}
+function renderQueue(state) {
+  const describe = item => [item.title, item.user].filter(Boolean).join(' · ');
+  el('playing-label').textContent = t('Сейчас играет', 'Now playing');
+  el('playing').textContent = state.current ? describe(state.current) : t('Ничего не играет', 'Nothing playing');
+  el('upcoming').replaceChildren(...(state.next || []).map(item => {
+    const row = document.createElement('li');
+    row.textContent = describe(item);
+    return row;
+  }));
+}
 async function update(command) {
-  if (updating || !token) return;
+  if (!token) return;
+  if (updating) {
+    if (command && !pendingCommand) pendingCommand = command;
+    return;
+  }
   updating = true;
   try {
     if (command) await request(command, 'POST');
@@ -62,28 +95,43 @@ async function update(command) {
     if (!token) return;
     en = state.lang === 'en';
     document.documentElement.lang = en ? 'en' : 'ru';
-    el('remote-view').textContent = t('Пульт', 'Remote');
-    el('chat-view').textContent = t('Чат', 'Chat');
+    el('remote-label').textContent = t('Эфир', 'Live');
+    el('queue-label').textContent = t('Очередь', 'Queue');
+    el('chat-label').textContent = t('Чат', 'Chat');
     el('draft-label').textContent = t('Сообщение', 'Message');
     el('destination-label').textContent = t('Куда отправить', 'Send to');
     el('send').textContent = t('Отправить', 'Send');
-    button(el('moment'), t('Отметить момент', 'Mark moment'), 'moment');
+    el('draft').placeholder = t('Написать в чат…', 'Write a message…');
+    renderStream(state.stream || {});
+    renderQueue(state);
+    button(el('moment'), t('★ Момент!', '★ Mark moment'), 'moment');
     el('queue').textContent = t('В очереди', 'Queued') + ' · ' + state.count;
     button(el('pause'), state.paused ? t('Продолжить', 'Resume') : t('Приостановить', 'Pause'), state.paused ? 'queue/resume' : 'queue/pause');
     button(el('skip'), t('Пропустить', 'Skip'), 'queue/skip');
     el('obs').textContent = t('Действия OBS', 'OBS actions');
-    el('actions').replaceChildren(...state.actions.map(action => {
-      const node = document.createElement('button');
-      button(node, action.name, 'action/' + encodeURIComponent(action.id) + '/run');
-      return node;
-    }));
+    const actions = JSON.stringify(state.actions);
+    if (actions !== lastActions) {
+      el('actions').replaceChildren(...state.actions.map(action => {
+        const node = document.createElement('button');
+        button(node, action.name, 'action/' + encodeURIComponent(action.id) + '/run');
+        return node;
+      }));
+      lastActions = actions;
+    }
     button(el('stop'), t('Остановить все действия', 'Stop all actions'), 'actions/stop-all');
     el('status').textContent = command ? t('Готово', 'Done') : '';
     ready = true;
     showView();
   } catch (error) {
     if (token) el('status').textContent = t('Не удалось обновить пульт. ', 'Could not update the remote. ') + error.message;
-  } finally { updating = false; }
+  } finally {
+    updating = false;
+    if (pendingCommand) {
+      const next = pendingCommand;
+      pendingCommand = null;
+      void update(next);
+    }
+  }
 }
 
 const platformName = platform => ({ twitch: 'Twitch', youtube: 'YouTube', kick: 'Kick', vk: 'VK' })[platform] || platform;
@@ -100,7 +148,12 @@ async function readChat() {
       feed.replaceChildren(...messages.map(message => {
         const row = document.createElement('li');
         const author = document.createElement('strong');
-        author.textContent = platformName(message.platform) + ' · ' + message.name;
+        const badge = document.createElement('span');
+        badge.className = 'platform-badge';
+        badge.dataset.platform = message.platform;
+        badge.textContent = { twitch: 'TW', youtube: 'YT', kick: 'Kick', vk: 'VK' }[message.platform] || message.platform;
+        author.textContent = message.name;
+        row.append(badge, ' ');
         row.append(author, ' — ');
         for (const part of message.parts?.length ? message.parts : [{ t: message.text }]) {
           if (!/^https:\/\/(?:files\.kick\.com\/emotes\/|images\.live\.vkvideo\.ru\/smile\/|static-cdn\.jtvnw\.net\/)/.test(part.e || '')) {
@@ -162,7 +215,7 @@ el('compose').onsubmit = async event => {
 function refresh() {
   if (document.hidden || !token) return;
   if (view === 'chat' && ready) readChat();
-  else update();
+  update();
 }
 if (!token) el('status').textContent = t('Откройте ссылку из панели бота.', 'Open the link from the bot panel.');
 document.addEventListener('visibilitychange', refresh);

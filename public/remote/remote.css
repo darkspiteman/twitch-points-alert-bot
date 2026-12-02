@@ -1,12 +1,74 @@
-:root { color-scheme: dark; font: 1rem/1.5 system-ui,sans-serif; background: #171820; color: #f5f4fb; }
-main { max-width: 32rem; margin: auto; padding: 1rem; }
-button { min-height: 48px; margin: .25rem; padding: .6rem 1rem; background: #343643; color: inherit; border: 1px solid #838596; border-radius: .55rem; font: inherit; }
-#moment { width: 100%; background: #59429b; font-weight: bold; }
-button:focus-visible { outline: 3px solid white; }
-nav button[aria-pressed="true"] { background: #59429b; }
-#messages { padding: 0; list-style: none; max-height: 45vh; overflow-y: auto; overflow-wrap: anywhere; }
-#messages li { padding: .5rem 0; border-bottom: 1px solid #444651; white-space: pre-wrap; }
-textarea { display: block; box-sizing: border-box; width: 100%; padding: .6rem; font: inherit; }
-fieldset { margin: .6rem 0; }
-fieldset label { display: inline-block; padding: .55rem; }
+:root {
+  color-scheme: dark;
+  --bg: #0d0c12; --card: #17151f; --line: #393449; --button: #211e2c;
+  --text: #edebf5; --muted: #b0aac4; --accent: #c3a4ff;
+  font: 1rem/1.45 Inter, "Segoe UI", system-ui, sans-serif;
+  background: var(--bg); color: var(--text);
+}
+* { box-sizing: border-box; }
+body, h1, h2, p, dl, dd, ol { margin: 0; }
+[hidden], p:empty { display: none !important; }
+.app { height: 100vh; height: 100dvh; max-width: 560px; margin: auto; display: flex; flex-direction: column; }
+.top { display: flex; justify-content: space-between; align-items: center; gap: .5rem; padding: calc(.65rem + env(safe-area-inset-top)) 1rem .5rem; }
+h1 { font-size: 1.15rem; }
+h2, dt { color: var(--muted); font-size: .75rem; }
+h2 { text-transform: uppercase; letter-spacing: .06em; }
+#broadcast { display: flex; gap: .5rem; align-items: center; font-size: .8rem; }
+#live-badge { border-radius: .4rem; background: var(--button); padding: .2rem .45rem; font-weight: 700; }
+#live-badge.live { background: #b62334; color: white; }
+main, main > section { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+main > section { overflow-y: auto; padding: .5rem 1rem 1rem; gap: .75rem; }
+button, textarea { font: inherit; color: inherit; }
+button { min-height: 48px; background: var(--button); border: 1px solid var(--line); border-radius: .75rem; padding: .55rem .8rem; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+button:disabled { opacity: .6; }
+#moment { min-height: 76px; background: linear-gradient(90deg,#7646cc,#973dc1); font-size: 1.25rem; font-weight: 700; }
+#actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .6rem; }
+#actions button { min-height: 64px; overflow-wrap: anywhere; }
+#stop { min-height: 56px; background: #361f28; color: #ff9aa1; border-color: #944451; }
+.card, #stats div { background: var(--card); border: 1px solid var(--line); border-radius: .85rem; padding: .75rem; }
+.card { display: grid; gap: .65rem; overflow-wrap: anywhere; }
+#upcoming { padding-left: 1.5rem; }
+.row { display: flex; gap: .5rem; }
+#queue-pane .row button { flex: 1; }
+#chat { padding: 0; gap: 0; overflow: hidden; }
+#stats { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: .4rem; padding: .45rem 1rem; }
+#stats div { padding: .45rem; overflow-wrap: anywhere; }
+dd { font-weight: 700; font-variant-numeric: tabular-nums; }
+#bitrate[data-health="bad"] { color: #ff8a92; }
+#bitrate[data-health="warn"] { color: #ffbd66; }
+#bitrate[data-health="good"], #bitrate[data-health="ok"] { color: #58de9c; }
+.conversation { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#messages { flex: 1; min-height: 0; overflow: auto; list-style: none; padding: .4rem 1rem; display: flex; flex-direction: column; gap: .55rem; }
+#messages li { white-space: pre-wrap; overflow-wrap: anywhere; }
+#messages li:first-child { margin-top: auto; }
 .emote { height: 1.5em; max-width: 4em; object-fit: contain; vertical-align: middle; }
+#compose { padding: .5rem 1rem; }
+#draft { flex: 1; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: .75rem; padding: .6rem; resize: none; }
+#send { background: #7045bc; }
+fieldset { border: 0; padding: 0; margin: 0; }
+fieldset label { display: inline-flex; min-height: 44px; align-items: center; gap: .25rem; padding-right: .65rem; }
+#status, #read-status { padding: .35rem 1rem; }
+#status, #read-status, #send-status { color: var(--muted); font-size: .875rem; }
+#views { display: flex; border-top: 1px solid var(--line); background: #121019; padding-bottom: env(safe-area-inset-bottom); }
+#views button { flex: 1; border: 0; background: none; border-radius: 0; color: var(--muted); font-size: .8rem; }
+#views button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .15rem; }
+.platform-badge { display: inline-block; vertical-align: .08em; border-radius: 4px; background: var(--button); padding: 1px 5px; font-size: .7rem; font-weight: 700; }
+.platform-badge[data-platform="twitch"] { background: #8137d9; color: white; }
+.platform-badge[data-platform="youtube"] { background: #c90032; color: white; }
+.platform-badge[data-platform="kick"] { background: #53fc18; color: #102309; }
+.platform-badge[data-platform="vk"] { background: #0867cd; color: white; }
+#views [aria-pressed="true"] { color: var(--accent); box-shadow: inset 0 2px var(--accent); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@media (orientation: landscape) and (max-height: 640px) {
+  .app:has(#chat:not([hidden])) { max-width: none; padding-inline: env(safe-area-inset-left) env(safe-area-inset-right); }
+  #chat:not([hidden]) { display: grid; grid-template-columns: minmax(0,3fr) minmax(13rem,2fr); grid-template-rows: auto minmax(0,1fr); overflow-y: auto; }
+  .conversation { grid-area: 1 / 1 / 3 / 2; min-width: 0; }
+  #stats { grid-area: 1 / 2; padding: .25rem; gap: .25rem; }
+  #stats div { padding: .25rem; }
+  #compose { grid-area: 2 / 2; min-height: 0; overflow-y: auto; padding: .25rem; }
+  #compose .row { flex-wrap: wrap; }
+  #draft { flex-basis: 5rem; }
+  .app:has(#chat:not([hidden])) #views button { min-height: 44px; }
+  .app:has(#chat:not([hidden])) #views button { flex-direction: row; gap: .35rem; }
+}

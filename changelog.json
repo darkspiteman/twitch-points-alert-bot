@@ -1,5 +1,17 @@
 [
   {
+    "version": "2.3.3",
+    "date": "2026-12-03",
+    "changes": [
+      "В пульте для телефона три вкладки: «Эфир», «Очередь» и «Чат». В чате появились показатели эфира, цветные метки площадок и компактная строка ответа.",
+      "При повороте телефона переписка и форма ответа помещаются рядом."
+    ],
+    "changes_en": [
+      "The phone remote has Live, Queue and Chat tabs, with stream statistics, platform badges and a compact reply field.",
+      "Rotating the phone places the feed and reply form side by side."
+    ]
+  },
+  {
     "version": "2.3.2",
     "date": "2026-12-03",
     "changes": [
