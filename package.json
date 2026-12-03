@@ -1,6 +1,6 @@
 {
   "name": "twitch-alert-bot",
-  "version": "2.3.3",
+  "version": "2.3.4",
   "description": "Локальный бот оповещений о наградах за баллы канала Twitch для OBS и Streamlabs Desktop (замена Sound Alerts)",
   "private": true,
   "type": "module",

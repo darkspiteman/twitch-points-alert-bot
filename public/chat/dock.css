@@ -50,6 +50,10 @@ main { flex: 1; min-height: 80px; overflow-y: auto; background: var(--tile); bor
 .msg .pi .ic { width: 15px; height: 15px; }
 .p-twitch .pi { color: var(--twitch); }
 .p-youtube .pi { color: var(--youtube); }
+.p-kick .pi { color: #53fc18; }
+.p-vk .pi { color: #429bff; }
+.light .p-kick .pi { color: #278200; }
+.light .p-vk .pi { color: #006bd6; }
 .bd { display: inline-block; min-width: 15px; height: 15px; line-height: 15px; padding: 0 3px; margin-right: 3px; border-radius: 3px; font-size: 10px; font-weight: 700; text-align: center; vertical-align: 1px; background: var(--tile-hi); color: var(--muted); }
 .bd-broadcaster { background: #E91916; color: #fff; }
 .bd-moderator { background: #00AD03; color: #fff; }

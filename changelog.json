@@ -1,5 +1,15 @@
 [
   {
+    "version": "2.3.4",
+    "date": "2026-12-03",
+    "changes": [
+      "В доке и оверлее чата перед ником зрителя отображаются значки Kick и VK Видео Live. У Twitch и YouTube сохранены их значки."
+    ],
+    "changes_en": [
+      "Kick and VK Video Live messages now show platform icons in the OBS chat dock and overlay alongside the existing Twitch and YouTube icons."
+    ]
+  },
+  {
     "version": "2.3.3",
     "date": "2026-12-03",
     "changes": [

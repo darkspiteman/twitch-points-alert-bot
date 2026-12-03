@@ -17,6 +17,10 @@ body { font: 600 calc(18px * var(--scale))/1.4 "Inter", "Segoe UI", system-ui, s
 .msg .pi .ic { width: calc(18px * var(--scale)); height: calc(18px * var(--scale)); }
 .p-twitch .pi { color: var(--twitch); }
 .p-youtube .pi { color: var(--youtube); }
+.p-kick .pi { color: #53fc18; }
+.p-vk .pi { color: #429bff; }
+.light .p-kick .pi { color: #278200; }
+.light .p-vk .pi { color: #006bd6; }
 .light .p-twitch .pi { color: #772CE8; }
 .light .p-youtube .pi { color: #E00; }
 .nick { font-weight: 700; }

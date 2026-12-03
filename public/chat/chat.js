@@ -58,6 +58,8 @@
   var ICONS = {
     twitch: 'M4.3 2 3 5.4V19h4.6v2.5h2.6l2.5-2.5h3.7l5-5V2H4.3zm15.1 11.2-2.9 2.9h-4.6l-2.5 2.5v-2.5H5.5V3.7h13.9v9.5zM15.9 6.8v5h-1.7v-5h1.7zm-4.6 0v5H9.6v-5h1.7z',
     youtube: 'M21.6 7.2a2.5 2.5 0 0 0-1.8-1.8C18.2 5 12 5 12 5s-6.2 0-7.8.4A2.5 2.5 0 0 0 2.4 7.2 26 26 0 0 0 2 12a26 26 0 0 0 .4 4.8 2.5 2.5 0 0 0 1.8 1.8C5.8 19 12 19 12 19s6.2 0 7.8-.4a2.5 2.5 0 0 0 1.8-1.8A26 26 0 0 0 22 12a26 26 0 0 0-.4-4.8zM10 15V9l5.2 3L10 15z',
+    kick: 'M2 3h7v5h3V5h3V2h7v7h-3v3h-3v1h3v3h3v6h-7v-3h-3v-3H9v6H2z',
+    vk: 'M1 5h4c.3 5.2 2.4 8.3 4.5 9.1V5h3.8v5.3c2-.2 4.2-2.7 5-5.3H22c-.6 3.1-3.1 6.1-5.1 7.3 2 1 4.9 3.7 6.1 7.1h-4.1c-1-2.5-3.4-5.1-5.6-5.4v5.4h-.6C5.4 19.4 1.4 14.4 1 5z',
     send: 'M3 20.5 21.5 12 3 3.5v6.6L15 12 3 13.9v6.6z',
   };
   function icon(name, cls) {
@@ -89,8 +91,10 @@
     row.dataset.id = m.platform + ':' + m.id;
     var pi = el('span', 'pi');
     pi.title = { twitch: 'Twitch', youtube: 'YouTube', kick: 'Kick', vk: 'VK Video Live' }[m.platform] || m.platform;
-    if (m.platform === 'twitch' || m.platform === 'youtube') pi.appendChild(icon(m.platform));
-    else pi.textContent = m.platform === 'vk' ? 'VK' : pi.title;
+    pi.setAttribute('role', 'img');
+    pi.setAttribute('aria-label', pi.title);
+    if (['twitch', 'youtube', 'kick', 'vk'].includes(m.platform)) pi.appendChild(icon(m.platform));
+    else pi.textContent = pi.title;
     row.appendChild(pi);
     if (opts && opts.badges) {
       (m.badges || []).forEach(function (b) {
