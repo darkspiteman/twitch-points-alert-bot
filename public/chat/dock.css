@@ -79,6 +79,8 @@ main { flex: 1; min-height: 80px; overflow-y: auto; background: var(--tile); bor
 .row { display: flex; gap: 5px; }
 #text { flex: 1; min-width: 0; padding: 7px 9px; border-radius: 6px; border: 1px solid var(--line); background: var(--tile); color: var(--text); font: inherit; }
 #text:focus { outline: none; border-color: var(--accent); }
+#translate { color: var(--text); background: var(--tile); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.translation { color: var(--muted); }
 .send { display: inline-flex; align-items: center; justify-content: center; width: 36px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; cursor: pointer; }
 .send .ic { width: 17px; height: 17px; }
 .send:disabled { opacity: .5; cursor: default; }

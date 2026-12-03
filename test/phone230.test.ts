@@ -33,13 +33,14 @@ test('phone commands, pairing, revocation and isolation from desktop management'
   }));
   const app = { remote, opts: { remotePort: 0 }, lang: 'en', journal() {}, pushRemote() {},
     chat: { list: () => [...plainMessages, ...emoteMessages.map(m => ({ ...m, user: 'Viewer', userId: 'private' }))] },
+    translateChatDraft: async (text: string) => { assert.equal(text, 'Привет'); return { text: 'Hello!' }; },
     sendChat: async (text: string, to: { twitch: boolean; youtube: boolean }) => {
       assert.equal(text, 'Reply'); assert.deepEqual(to, { twitch: true, youtube: false });
       return { results: [{ platform: 'twitch', ok: true }] };
     },
     actions: { all: () => [{ id: 'visible', enabled: true, button: true, name: 'A' }, { id: 'hidden', enabled: true, button: false }],
       trigger(id: string) { triggered = id; return { ok: true }; } },
-    stats: { isLive: () => true, view: () => ({ viewers: 0, chatters: null, obs: { bitrateKbps: 10400, droppedPct: 0, health: 'good' } }) },
+    stats: { touchPhone() {}, isLive: () => true, view: () => ({ viewers: 0, chatters: null, obs: { bitrateKbps: 10400, droppedPct: 0, health: 'good' } }) },
     queue: { setPaused(value: boolean) { paused = value; }, snapshot: () => ({ paused, current: null, items: [{ rewardTitle: 'Reward', userName: 'Viewer' }] }), length: 1 },
     moments: { mark() { marks++; } }, log: console };
   let adapters = [{ ip: '127.0.0.1', name: 'test fixture' }];
@@ -72,6 +73,10 @@ test('phone commands, pairing, revocation and isolation from desktop management'
   assert.equal(messages.length, 50);
   assert.deepEqual(messages[0], { id: '1', platform: 'kick', name: 'Viewer', text: 'Hello' });
   assert.deepEqual(messages.slice(-4), emoteMessages.map(m => ({ ...m, name: 'Viewer' })));
+  const preview = (key: string) => fetch(base + '/r/api/chat/translate', { method: 'POST',
+    headers: { authorization: 'Bearer ' + key, 'x-tab-request': '1' }, body: JSON.stringify({ text: 'Привет' }) });
+  assert.equal((await preview('wrong')).status, 401);
+  assert.deepEqual(await (await preview(token)).json(), { text: 'Hello!' });
   const send = (body: string) => fetch(base + '/r/api/chat/send', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'x-tab-request': '1' }, body });
   assert.equal((await send('{}')).status, 400);
   assert.deepEqual(await (await send(JSON.stringify({ text: 'Reply', twitch: true }))).json(), { results: [{ platform: 'twitch', ok: true }] });

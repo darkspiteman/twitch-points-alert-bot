@@ -5,6 +5,7 @@
 
   var TEXT = {
     ru: {
+      translate: 'Перевести', translating: 'Перевожу…', translated: 'Перевод в черновике. Проверьте и отправьте.', enterText: 'Введите сообщение.', translateFailed: 'Перевод не удался',
       connecting: 'Подключение к боту…', lost: 'Нет связи с ботом — переподключение…',
       empty: 'Сообщений пока нет. Здесь появятся сообщения с подключённых площадок.',
       placeholder: 'Сообщение в чат…', send: 'Отправить', more: 'Новые сообщения ↓',
@@ -21,6 +22,7 @@
       linkWarn: 'Ссылка на другую площадку: в Twitch такое сообщение не уйдёт (правила одновременной трансляции)',
     },
     en: {
+      translate: 'Translate', translating: 'Translating…', translated: 'Translation ready. Review and send.', enterText: 'Enter a message.', translateFailed: 'Translation failed',
       connecting: 'Connecting to the bot…', lost: 'No connection to the bot — reconnecting…',
       empty: 'No messages yet. Messages from connected platforms will appear here.',
       placeholder: 'Message to chat…', send: 'Send', more: 'New messages ↓',
@@ -151,6 +153,7 @@
           applyTheme(m.theme);
           handlers.init(m);
         } else if (m.type === 'chat-msg') handlers.msg(m.msg);
+        else if (m.type === 'chat-translation' && handlers.translation) handlers.translation(m);
         else if (m.type === 'chat-del') handlers.del(m.platform, m.ids || []);
         else if (m.type === 'chat-clear') handlers.clear(m.platform);
         else if (m.type === 'chat-status') handlers.status(m.status);

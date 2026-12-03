@@ -7,6 +7,7 @@ if (incoming) {
 let token = localStorage.getItem('remoteToken');
 let en = navigator.language.startsWith('en');
 const t = (ru, english) => en ? english : ru;
+let draftRevision = 0;
 let view = 'remote';
 let ready = false;
 let reading = false;
@@ -35,7 +36,7 @@ async function request(path, method = 'GET', data) {
 }
 
 function showView() {
-  el('views').hidden = el('broadcast').hidden = !ready;
+  el('stats').hidden = el('views').hidden = el('broadcast').hidden = !ready;
   for (const [tab, pane] of [['remote', 'controls'], ['queue', 'queue-pane'], ['chat', 'chat']]) {
     el(pane).hidden = !ready || view !== tab;
     el(tab + '-view').setAttribute('aria-pressed', String(view === tab));
@@ -43,6 +44,8 @@ function showView() {
   document.title = el('title').textContent = el(view + '-view').textContent;
 }
 function selectView(next) {
+  draftRevision++;
+  if (el('translate').disabled) el('send-status').textContent = '';
   view = next;
   showView();
   refresh();
@@ -61,13 +64,15 @@ function renderStream(stream) {
   const viewers = number(stream.viewers);
   el('live-badge').classList.toggle('live', !!stream.live);
   el('live-badge').textContent = stream.live ? t('В эфире', 'On air') : t('Не в эфире', 'Offline');
-  el('audience').textContent = t('Зрители', 'Viewers') + ' · ' + viewers;
+  const seconds = stream.live && stream.sessionStart ? Math.max(0, Math.floor((Date.now() - stream.sessionStart) / 1000)) : null;
+  const uptime = seconds === null ? '' : Math.floor(seconds / 3600) + ':' + String(Math.floor(seconds / 60) % 60).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0') + ' · ';
+  el('audience').textContent = uptime + t('Зрители', 'Viewers') + ' · ' + viewers;
   el('viewers-label').textContent = t('Зрители', 'Viewers');
   el('viewers').textContent = viewers;
   el('chatters-label').textContent = t('В чате', 'Chatters');
   el('chatters').textContent = number(stream.chatters);
-  el('bitrate-label').textContent = t('Мбит/с', 'Mbps');
-  el('bitrate').textContent = Number.isFinite(stream.bitrateKbps) ? number(stream.bitrateKbps / 1000) : '—';
+  el('bitrate-label').textContent = t('Битрейт', 'Bitrate');
+  el('bitrate').textContent = Number.isFinite(stream.bitrateKbps) ? number(stream.bitrateKbps / 1000) + ' ' + t('Мбит/с', 'Mbps') : '—';
   el('bitrate').dataset.health = stream.health || '';
   el('drops-label').textContent = t('Потери', 'Dropped');
   el('drops').textContent = Number.isFinite(stream.droppedPct) ? number(stream.droppedPct) + '%' : '—';
@@ -100,6 +105,7 @@ async function update(command) {
     el('chat-label').textContent = t('Чат', 'Chat');
     el('draft-label').textContent = t('Сообщение', 'Message');
     el('destination-label').textContent = t('Куда отправить', 'Send to');
+    el('translate').textContent = t('Перевести', 'Translate');
     el('send').textContent = t('Отправить', 'Send');
     el('draft').placeholder = t('Написать в чат…', 'Write a message…');
     renderStream(state.stream || {});
@@ -168,6 +174,7 @@ async function readChat() {
           image.src = part.e;
           row.append(image);
         }
+        if (message.translation) row.append(document.createElement('br'), message.translation);
         return row;
       }));
       if (atEnd) feed.scrollTop = feed.scrollHeight;
@@ -178,6 +185,25 @@ async function readChat() {
     if (token) el('read-status').textContent = t('Не удалось обновить чат. ', 'Could not refresh chat. ') + error.message;
   } finally { reading = false; }
 }
+el('draft').addEventListener('input', () => { draftRevision++; if (el('translate').disabled) el('send-status').textContent = ''; });
+el('translate').onclick = async () => {
+  const draft = el('draft');
+  const original = draft.value;
+  const status = el('send-status');
+  if (sending || !token) return;
+  if (!original.trim()) { status.textContent = t('Введите сообщение.', 'Enter a message.'); return; }
+  const revision = ++draftRevision;
+  el('translate').disabled = true;
+  status.textContent = t('Перевожу…', 'Translating…');
+  try {
+    const data = await request('chat/translate', 'POST', { text: original });
+    if (!token || revision !== draftRevision || draft.value !== original || view !== 'chat') return;
+    draft.value = data.text;
+    status.textContent = t('Перевод в черновике. Проверьте и отправьте.', 'Translation ready. Review and send.');
+  } catch (e) {
+    if (token && revision === draftRevision) status.textContent = t('Перевод не удался. ', 'Translation failed. ') + e.message;
+  } finally { el('translate').disabled = false; }
+};
 el('compose').onsubmit = async event => {
   event.preventDefault();
   if (sending || !token) return;
@@ -189,6 +215,7 @@ el('compose').onsubmit = async event => {
     status.textContent = t('Введите сообщение и выберите площадку.', 'Enter a message and choose a platform.');
     return;
   }
+  draftRevision++;
   sending = true;
   el('send').disabled = el('destinations').disabled = draft.readOnly = true;
   status.textContent = t('Отправка…', 'Sending…');

@@ -151,6 +151,7 @@ export interface Settings {
   /** 1.7.0: шаутаут рейдеру автоматически. */
   autoShoutout: boolean;
   /** 2.1.0: общий чат — Twitch и YouTube (официальный API: свой клиент Google, секрет в базе — зашифрован). */
+  chatAutoTranslate: boolean;
   chatTwitch: boolean;
   chatYoutube: boolean;
   chatKick: boolean;
@@ -244,6 +245,7 @@ export function defaultSettings(): Settings {
     counterScale: 100,
     rewardsOnlyLive: false,
     autoShoutout: false,
+    chatAutoTranslate: false,
     chatTwitch: true,
     chatYoutube: false,
     chatKick: false, kickChannel: '',
@@ -322,6 +324,8 @@ export function validateSettingsPatch(patch: Record<string, unknown>): { ok: Par
         case 'chatOverlayStyle':
           if (!['dark', 'light', 'clear'].includes(String(patch[k]))) throw new Error('Неверный стиль чата на экране');
           out[k] = patch[k]; break;
+        case 'chatAutoTranslate':
+          out[k] = patch[k] === true; break;
         case 'chatKick': case 'chatVk':
           out[k] = Boolean(patch[k]); break;
         case 'kickChannel': case 'vkChannel': {

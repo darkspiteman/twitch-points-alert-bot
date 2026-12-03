@@ -294,6 +294,14 @@ export class StreamStats extends EventEmitter {
     }
   }
 
+  /** Authenticated phone polls use the same idle grace period as the dock. */
+  touchPhone(): void {
+    if (this.clients > 0) return;
+    if (!this.active) this.activate();
+    if (this.idleTimer) this.idleTimer.refresh();
+    else this.setClients(0);
+  }
+
   get isActive(): boolean { return this.active; }
 
   private activate(): void {

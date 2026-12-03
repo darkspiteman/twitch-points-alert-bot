@@ -40,6 +40,7 @@
     var row = C.messageEl(m, { badges: true });
     if (m.platform === 'kick' || m.platform === 'vk') row.firstChild.setAttribute('aria-label', row.firstChild.title);
     Array.prototype.forEach.call(row.querySelectorAll('img'), function (img) { img.addEventListener('load', function () { if (follow) toBottom(); }); });
+    if (m.translation) row.appendChild(el('div', 'translation', m.translation));
     list.appendChild(row);
     var rows = list.querySelectorAll('.msg');
     for (var i = 0; i < rows.length - MAX; i++) list.removeChild(rows[i]);
@@ -128,11 +129,32 @@
   }
   input.addEventListener('input', hint);
 
+  var translateButton = document.getElementById('translate');
+  var draftRevision = 0;
+  input.addEventListener('input', function () { draftRevision++; if (translateButton.disabled) setResult(''); });
+  translateButton.addEventListener('click', async function () {
+    var original = input.value;
+    if (busy) return;
+    if (!original.trim()) { setResult(t('enterText'), 'bad'); return; }
+    var revision = ++draftRevision;
+    translateButton.disabled = true;
+    setResult(t('translating'));
+    try {
+      var response = await fetch('/api/chat/translate', { method: 'POST', headers: { 'x-tab-request': '1', 'content-type': 'application/json' }, body: JSON.stringify({ text: original }) });
+      var data = await response.json();
+      if (revision !== draftRevision || input.value !== original || input.disabled) return;
+      if (!response.ok) throw new Error(data.error || 'HTTP ' + response.status);
+      input.value = data.text;
+      hint(); setResult(t('translated'), 'ok');
+    } catch (e) { if (revision === draftRevision) setResult(t('translateFailed') + ': ' + e.message, 'bad'); }
+    finally { translateButton.disabled = input.disabled; }
+  });
   var busy = false;
   function send() {
     var text = input.value.trim();
     var to = targets();
     if (!text || busy || (!to.twitch && !to.youtube)) return;
+    var sendRevision = ++draftRevision;
     busy = true;
     sendBtn.disabled = true;
     fetch('/api/chat/send', { method: 'POST', headers: { 'x-tab-request': '1', 'content-type': 'application/json' }, body: JSON.stringify({ text: text, twitch: to.twitch, youtube: to.youtube }) })
@@ -140,7 +162,7 @@
       .then(function (j) {
         var ok = j.results.filter(function (x) { return x.ok; });
         var bad = j.results.filter(function (x) { return !x.ok; });
-        if (ok.length) input.value = '';
+        if (ok.length && draftRevision === sendRevision) input.value = '';
         var name = function (x) { return x.platform === 'twitch' ? 'Twitch' : 'YouTube'; };
         if (!bad.length) setResult(t('sentTo', [ok.map(name).join(', ')]), 'ok');
         else setResult((ok.length ? t('sentTo', [ok.map(name).join(', ')]) + '. ' : '') + bad.map(function (x) { return name(x) + ': ' + x.error; }).join(' · '), 'bad');
@@ -151,6 +173,7 @@
   input.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
 
   function applyTexts() {
+    translateButton.textContent = t('translate');
     input.placeholder = t('placeholder');
     sendBtn.title = t('send');
     sendBtn.setAttribute('aria-label', t('send'));
@@ -175,6 +198,14 @@
       renderStatus();
     },
     msg: function (m) { add(m, atBottom()); },
+    translation: function (m) {
+      var rows = list.querySelectorAll('.msg');
+      for (var row of rows) if (row.dataset.id === m.platform + ':' + m.id) {
+        row.appendChild(el('div', 'translation', m.text));
+        if (follow) toBottom();
+        break;
+      }
+    },
     del: function (platform, ids) { C.removeRows(list, platform, ids); showEmpty(); },
     clear: function (platform) { C.removeRows(list, platform, null); showEmpty(); },
     status: function (st) { status = st; renderStatus(); },

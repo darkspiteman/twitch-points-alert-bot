@@ -24,6 +24,11 @@ const CYR = /[А-Яа-яЁё]/;
 // Словарь. Названия разделов и кнопок совпадают с английской панелью (public/panel/i18n.js).
 // ---------------------------------------------------------------------------------------------
 const EN: Array<[string, string]> = [
+  ['Локальный перевод не удался. Проверьте установку по инструкции docs/LOCAL-TRANSLATION.md.', 'Local translation failed. Check the setup in docs/LOCAL-TRANSLATION.md.'],
+  ['Переводчик занят. Попробуйте чуть позже.', 'Translator busy. Try again shortly.'],
+  ['Введите черновик на русском или английском до 500 символов.', 'Enter a Russian or English draft (up to 500 characters).'],
+  ['Перевод пуст или слишком длинный.', 'Translation is empty or too long.'],
+  ['[RU перевод] ', '[RU translation] '],
   ['Телефон', 'Phone'],
   ['Телефон стримера', 'Streamer phone'],
   ['Нет такого метода', 'No such method'],

@@ -1,5 +1,19 @@
 [
   {
+    "version": "2.4.0",
+    "date": "2026-12-03",
+    "changes": [
+      "Бесплатный локальный перевод чата между русским и английским. Перевод входящих включается отдельно: в Twitch и YouTube он публикуется в исходном чате, в Kick и VK виден в доке и на телефоне.",
+      "В доке OBS и пульте для телефона можно перевести черновик ответа, поправить его и отправить выбранным площадкам. Для перевода один раз установите модели по инструкции docs/LOCAL-TRANSLATION.md.",
+      "На всех вкладках телефона видны зрители, участники чата, битрейт и потери кадров. Показатели обновляются, даже когда док статистики закрыт."
+    ],
+    "changes_en": [
+      "Free offline Russian–English chat translation. Opt in to translate incoming messages into the panel language. Twitch and YouTube translations are posted to their source chat; Kick and VK translations appear in the dock and phone remote.",
+      "Translate and edit a draft in the OBS chat dock or phone remote before sending to the selected platforms. Install the models once using docs/LOCAL-TRANSLATION.md.",
+      "The phone shows viewer and chatter counts, bitrate and dropped frames across all tabs, even with the statistics dock closed."
+    ]
+  },
+  {
     "version": "2.3.4",
     "date": "2026-12-03",
     "changes": [

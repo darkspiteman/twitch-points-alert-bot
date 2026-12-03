@@ -2935,6 +2935,8 @@
     var c = S.chat;
     var s = S.settings;
 
+    box.appendChild(h('div', { class: 'card' }, settingField(T('Переводить входящие сообщения на язык панели'), 'chatAutoTranslate', { type: 'check', hint: T('Twitch и YouTube: бот публикует перевод в исходном чате. Kick и VK: перевод виден только в доке и на телефоне.') })));
+
     // Twitch
     var tw = chatTwitchView(c);
     box.appendChild(h('div', { class: 'card' },

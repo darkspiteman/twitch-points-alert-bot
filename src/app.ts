@@ -1,3 +1,5 @@
+import { IncomingTranslations, translateDraft } from './chat-translation.ts';
+import { translateLocal } from './local-translate.ts';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -43,6 +45,7 @@ import { RemoteStore } from './remote-store.ts';
 import { RemoteLan } from './server/remote.ts';
 
 export interface AppOptions {
+  chatTranslate?: typeof translateLocal;
   remotePort?: number;
   paths: Paths;
   logger: Logger;
@@ -245,7 +248,7 @@ export class App extends EventEmitter {
     this.youtube = new YouTubeChat({
       auth: this.youtubeAuth, log: opts.logger.child('youtube'),
       enabled: () => this.db.getSettings().chatYoutube,
-      wanted: () => this.hub.chatClientCount > 0,
+      wanted: () => this.hub.chatClientCount > 0 || this.db.getSettings().chatAutoTranslate,
       onMessage: (m) => { this.chat.add(m); },
       onDelete: (id) => this.chat.remove('youtube', [id]),
       onBan: (cid) => this.chat.removeUser('youtube', cid),
@@ -715,7 +718,41 @@ ${summaryText(last, this.lang)}` : head);
   /** Язык панели и служебных сообщений (из настроек; не выбран — русский). */
   get lang(): Lang { return effectiveLang(this.db.getSettings().language); }
 
+  readonly incomingTranslations = new IncomingTranslations({
+    target: m => {
+      const s = this.db.getSettings();
+      if (!s.chatAutoTranslate) return;
+      const enabled = { twitch: s.chatTwitch, youtube: s.chatYoutube, kick: s.chatKick, vk: s.chatVk };
+      if (!enabled[m.platform]) return;
+      if (m.platform === 'twitch' && m.userId === this.auth.user?.id) return;
+      if (m.platform === 'youtube' && m.userId === this.youtubeAuth.channelId) return;
+      if ((m.platform === 'kick' || m.platform === 'vk') && m.user.toLowerCase() === (m.platform === 'kick' ? s.kickChannel : s.vkChannel).toLowerCase()) return;
+      return this.lang;
+    },
+    exists: m => this.chat.list().includes(m),
+    translate: (text, from, to) => (this.opts.chatTranslate ?? translateLocal)(text, from, to),
+    deliver: async (m, text) => {
+      if (m.platform === 'kick' || m.platform === 'vk') {
+        m.translation = text;
+        this.hub.broadcastChat(kind => kind === 'dock' ? { type: 'chat-translation', platform: m.platform, id: m.id, text } : null);
+      } else {
+        const { results } = await this.sendChat(text, { twitch: m.platform === 'twitch', youtube: m.platform === 'youtube' });
+        for (const result of results) if (!result.ok) this.log.warn(result.error || 'Chat translation delivery failed');
+      }
+    },
+    onError: error => this.log.warn('Chat translation failed', error),
+  });
+
+  private draftTranslations = 0;
+  async translateChatDraft(text: unknown) {
+    if (this.draftTranslations >= 2) throw new Error(this.lang === 'en' ? 'Translator busy. Try again shortly.' : 'Переводчик занят. Попробуйте чуть позже.');
+    this.draftTranslations++;
+    try { return await translateDraft(text, this.opts.chatTranslate ?? translateLocal, this.lang); }
+    finally { this.draftTranslations--; }
+  }
+
   private wire(): void {
+    this.chat.on('add', (m: ChatMessage) => { void this.incomingTranslations.receive(m); });
     this.hub.panelTransform = (msg) => localize(msg, this.lang);
     this.hub.onOverlayResult = (oid, itemId, result, msg) => this.queue.report(oid, itemId, result, msg);
     this.hub.onOverlayConnected = () => { this.queue.overlayConnected(); this.pushStatus(); };
@@ -1132,6 +1169,7 @@ ${summaryText(last, this.lang)}` : head);
   }
 
   async stop(): Promise<void> {
+    this.incomingTranslations.invalidate();
     this.stopping = true;
     this.moments.stop();
     this.ffmpeg.removeAllListeners('status');

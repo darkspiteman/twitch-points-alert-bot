@@ -31,6 +31,7 @@ export interface ChatMessage {
   amount?: string;
   /** Из истории чата при подключении (на экран стрима не выводится). */
   history?: boolean;
+  translation?: string;
 }
 
 export const CHAT_MAX = 200;

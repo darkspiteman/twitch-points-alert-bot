@@ -102,6 +102,10 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
 
   // 2.1.0: общий чат.
   add('GET', '/api/chat', () => ({ chat: app.chatStatus() }));
+  add('POST', '/api/chat/translate', async (_q, _r, _p, body) => {
+    try { return await app.translateChatDraft((body as { text?: unknown } | null)?.text); }
+    catch (e) { throw new HttpError(400, (e as Error).message); }
+  });
   add('POST', '/api/chat/send', async (_q, _r, _p, body) => {
     const b = (body ?? {}) as { text?: unknown; twitch?: unknown; youtube?: unknown };
     try { return await app.sendChat(String(b.text ?? ''), { twitch: b.twitch === true, youtube: b.youtube === true }); } catch (e) { throw new HttpError(400, (e as Error).message); }
@@ -175,7 +179,8 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
       await app.youtubeAuth.clientChanged();
       if (ok.youtubeClientSecret !== undefined) app.journal('info', 'settings', ok.youtubeClientSecret ? 'Client secret Google сохранён.' : 'Client secret Google удалён.');
     }
-    if (ok.chatYoutube !== undefined || ok.chatTwitch !== undefined) { app.youtube.kick(); app.pushChatStatus(); }
+    if (ok.chatAutoTranslate !== undefined || ok.language !== undefined || ok.chatTwitch !== undefined || ok.chatYoutube !== undefined || ok.chatKick !== undefined || ok.chatVk !== undefined || ok.kickChannel !== undefined || ok.vkChannel !== undefined) app.incomingTranslations.invalidate();
+    if (ok.chatAutoTranslate !== undefined || ok.chatYoutube !== undefined || ok.chatTwitch !== undefined) { app.youtube.kick(); app.pushChatStatus(); }
     for (const [platform, flag, channel, reader] of [
       ['kick', 'chatKick', 'kickChannel', app.kickChat], ['vk', 'chatVk', 'vkChannel', app.vkLiveChat],
     ] as const) {

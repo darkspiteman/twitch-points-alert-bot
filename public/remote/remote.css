@@ -62,11 +62,11 @@ fieldset label { display: inline-flex; min-height: 44px; align-items: center; ga
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 @media (orientation: landscape) and (max-height: 640px) {
   .app:has(#chat:not([hidden])) { max-width: none; padding-inline: env(safe-area-inset-left) env(safe-area-inset-right); }
-  #chat:not([hidden]) { display: grid; grid-template-columns: minmax(0,3fr) minmax(13rem,2fr); grid-template-rows: auto minmax(0,1fr); overflow-y: auto; }
-  .conversation { grid-area: 1 / 1 / 3 / 2; min-width: 0; }
-  #stats { grid-area: 1 / 2; padding: .25rem; gap: .25rem; }
+  #chat:not([hidden]) { display: grid; grid-template-columns: minmax(0,3fr) minmax(13rem,2fr); grid-template-rows: minmax(0,1fr); overflow-y: auto; }
+  .conversation { grid-area: 1 / 1; min-width: 0; }
+  #stats { padding: .25rem; gap: .25rem; }
   #stats div { padding: .25rem; }
-  #compose { grid-area: 2 / 2; min-height: 0; overflow-y: auto; padding: .25rem; }
+  #compose { grid-area: 1 / 2; min-height: 0; overflow-y: auto; padding: .25rem; }
   #compose .row { flex-wrap: wrap; }
   #draft { flex-basis: 5rem; }
   .app:has(#chat:not([hidden])) #views button { min-height: 44px; }

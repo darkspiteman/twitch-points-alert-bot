@@ -15,6 +15,12 @@
     <div id="broadcast" hidden><span id="live-badge"></span> <span id="audience"></span></div>
   </header>
   <p id="status" role="status"></p>
+      <dl id="stats" hidden>
+        <div><dt id="viewers-label"></dt><dd id="viewers"></dd></div>
+        <div><dt id="chatters-label"></dt><dd id="chatters"></dd></div>
+        <div><dt id="bitrate-label"></dt><dd id="bitrate"></dd></div>
+        <div><dt id="drops-label"></dt><dd id="drops"></dd></div>
+      </dl>
   <main>
     <section id="controls" aria-labelledby="remote-view" hidden>
       <button id="moment"></button>
@@ -28,16 +34,10 @@
       <div class="card"><h2 id="queue"></h2><ol id="upcoming"></ol></div>
     </section>
     <section id="chat" aria-labelledby="chat-view" hidden>
-      <dl id="stats">
-        <div><dt id="viewers-label"></dt><dd id="viewers"></dd></div>
-        <div><dt id="chatters-label"></dt><dd id="chatters"></dd></div>
-        <div><dt id="bitrate-label"></dt><dd id="bitrate"></dd></div>
-        <div><dt id="drops-label"></dt><dd id="drops"></dd></div>
-      </dl>
       <div class="conversation"><p id="read-status" role="status"></p><ol id="messages" tabindex="0"></ol></div>
       <form id="compose">
         <label id="draft-label" for="draft" class="sr"></label>
-        <div class="row"><textarea id="draft" rows="1" required></textarea><button id="send" type="submit"></button></div>
+        <div class="row"><textarea id="draft" rows="1" required></textarea><button id="translate" type="button"></button><button id="send" type="submit"></button></div>
         <fieldset id="destinations"><legend id="destination-label" class="sr"></legend>
           <label><input id="twitch" type="checkbox" checked> Twitch</label>
           <label><input id="youtube" type="checkbox"> YouTube</label>

@@ -5,6 +5,8 @@
   'use strict';
 
   var EN = {
+    'Переводить входящие сообщения на язык панели': 'Translate incoming messages into the panel language',
+    'Twitch и YouTube: бот публикует перевод в исходном чате. Kick и VK: перевод виден только в доке и на телефоне.': 'Twitch and YouTube: the bot posts translations in the original chat. Kick and VK: translations appear only in the dock and on the phone.',
     // ---- публичная версия: переход с TriggerFyre ----
     'Переход с TriggerFyre': 'Switching from TriggerFyre',
     'Полная инструкция с таблицей настроек: ': 'Full guide with a settings table: ',

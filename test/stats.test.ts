@@ -99,6 +99,23 @@ test('настройки сервера WebSocket читаются из папк
   assert.deepEqual(readObsWsConfig(dir), { port: 4466, password: 'pw123', enabled: false, authRequired: true });
 });
 
+test('phone alone keeps OBS samples fresh until polling stops', async () => {
+  const obs = await MockObs.start(null);
+  cleanup.push(() => obs.close());
+  const stats = new StreamStats({
+    log, helix: () => null, user: () => null, hasScope: () => false, useObs: () => true,
+    obsConfig: () => ({ port: obs.port, password: '', enabled: true, fromFile: true }),
+    obsPollMs: 100, idleStopMs: 500,
+  });
+  cleanup.push(() => stats.stop());
+  stats.touchPhone();
+  const phone = setInterval(() => stats.touchPhone(), 100);
+  try {
+    await waitFor(() => (stats.view().obs.bitrateKbps ?? 0) > 0, 5000);
+  } finally { clearInterval(phone); }
+  await waitFor(() => !stats.isActive, 3000);
+});
+
 test('OBS: вход по паролю, битрейт, разрешение, потери кадров; начало эфира в OBS обнуляет счётчики сессии', async () => {
   const obs = await MockObs.start('secret-pass');
   cleanup.push(() => obs.close());

@@ -226,18 +226,19 @@ export class RemoteLan {
     const a = this.app;
     if (method === 'GET' && sub === 'chat') {
       res.setHeader('Cache-Control', 'no-store');
-      const messages = a.chat.list().slice(-50).map(({ platform, id, user, text, parts }) => ({
-        platform, id, name: user, text, ...(parts?.some(part => part.e) ? { parts } : {}),
+      const messages = a.chat.list().slice(-50).map(({ platform, id, user, text, parts, translation }) => ({
+        platform, id, name: user, text, ...(translation ? { translation } : {}), ...(parts?.some(part => part.e) ? { parts } : {}),
       }));
       reply(res, 200, { messages });
       return;
     }
-    if (method === 'POST' && sub === 'chat/send') {
+    if (method === 'POST' && (sub === 'chat/send' || sub === 'chat/translate')) {
       let payload;
       try { payload = JSON.parse(body!.toString('utf8')); }
       catch { throw new HttpError(400, 'Пустое сообщение'); }
       if (typeof payload?.text !== 'string') throw new HttpError(400, 'Пустое сообщение');
       try {
+        if (sub === 'chat/translate') { reply(res, 200, await a.translateChatDraft(payload.text)); return; }
         const result = await a.sendChat(payload.text, { twitch: payload.twitch === true, youtube: payload.youtube === true });
         reply(res, 200, { results: result.results.map(r => r.error ? { ...r, error: tr(r.error, a.lang) } : r) });
       } catch (e) { throw new HttpError(400, (e as Error).message); }
@@ -246,12 +247,13 @@ export class RemoteLan {
     if (method === 'GET' && sub === 'state') {
       const actions = a.actions.all().filter(x => x.enabled && x.button).map(x => ({ id: x.id, name: x.name }));
       const { current, items, paused } = a.queue.snapshot();
-      const { obs, viewers, chatters } = a.stats.view();
+      a.stats.touchPhone();
+      const { obs, viewers, chatters, sessionStart } = a.stats.view();
       reply(res, 200, {
         lang: a.lang, paused, count: a.queue.length, actions,
         current: current ? { title: current.rewardTitle, user: current.userName } : null,
         next: items.slice(0, 5).map(item => ({ title: item.rewardTitle, user: item.userName })),
-        stream: { live: a.stats.isLive(), viewers, chatters, bitrateKbps: obs.bitrateKbps,
+        stream: { live: a.stats.isLive(), sessionStart, viewers, chatters, bitrateKbps: obs.bitrateKbps,
           droppedPct: obs.droppedPct, health: obs.health },
       });
       return;

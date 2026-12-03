@@ -9,19 +9,22 @@ class Element {
   dataset: Record<string, string> = {};
   textContent = '';
   title = '';
+  attributes: Record<string, string> = {};
+  setAttribute(name: string, value: string) { this.attributes[name] = value; }
   appendChild(child: Element) { this.children.push(child); }
 }
 
 test('dock and overlay label read-only messages and keep platform-specific IDs', () => {
-  const document = { createElement: () => new Element(), createTextNode: (text: string) => text };
+  const document = { createElement: () => new Element(), createElementNS: () => new Element(), createTextNode: (text: string) => text };
   const window = {} as { TABChat: { messageEl: (message: object, options: object) => Element } };
   vm.runInNewContext(readFileSync(new URL('../public/chat/chat.js', import.meta.url), 'utf8'), { document, window });
-  for (const [platform, title, badge] of [['vk', 'VK Video Live', 'VK'], ['kick', 'Kick', 'Kick']]) {
+  for (const [platform, title] of [['vk', 'VK Video Live'], ['kick', 'Kick']]) {
     for (const badges of [true, false]) {
       const row = window.TABChat.messageEl({ platform, id: '1', user: 'viewer', kind: 'msg', text: 'hello' }, { badges });
       assert.equal(row.dataset.id, platform + ':1');
       assert.equal(row.children[0].title, title);
-      assert.equal(row.children[0].textContent, badge);
+      assert.equal(row.children[0].attributes['aria-label'], title);
+      assert.ok(row.children[0].children[0].children[0].attributes.d);
     }
   }
 });
