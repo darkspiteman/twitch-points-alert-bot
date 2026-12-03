@@ -2926,6 +2926,54 @@
     });
   }
 
+  var translatorState = null, translatorTimer, translatorPending = false, translatorRequest = 0;
+  function showTranslator() {
+    var status = $('translator-status'), button = $('translator-install'), progress = $('translator-progress');
+    if (!status || !button || !progress) return;
+    var st = translatorState || {};
+    var steps = {
+      checking: T('Проверяем перевод в обе стороны…'),
+      waiting: T('Установка уже идёт в другой копии бота…'),
+      python: T('Скачиваем Python для переводчика…'),
+      libraries: T('Устанавливаем библиотеки перевода…'),
+      ru_en: T('Скачиваем модель для перевода на английский…'),
+      en_ru: T('Скачиваем модель для перевода на русский…'),
+      unpack: T('Распаковываем и проверяем модель…')
+    };
+    var message = T('Проверяем переводчик…');
+    if (st.state === 'missing') message = T('Переводчик и обе языковые модели займут около 400 МБ при скачивании.');
+    if (st.state === 'ready') message = T('Переводчик готов. Русский ↔ английский работает без интернета.');
+    if (st.state === 'unsupported') message = T('Для установки переводчика нужна 64-разрядная Windows (x64).');
+    if (st.state === 'busy') message = steps[st.step] || message;
+    if (st.state === 'failed') message = T('Установка не завершена. Проверьте подключение и свободное место, затем повторите установку.');
+    if (st.state === 'failed' && st.step === 'checking') message = T('Переводчик не прошёл проверку. Повторите установку, чтобы восстановить его.');
+    if (st.state === 'offline') message = T('Нет связи с ботом. Проверьте, что он запущен.');
+    if (st.state === 'busy' && st.total > 0) message += ' ' + T('{0} из {1} МБ', [Math.round(st.downloaded / 1048576), Math.round(st.total / 1048576)]);
+    if (status.textContent !== message) status.textContent = message;
+    progress.hidden = st.state !== 'busy';
+    if (st.total > 0) { progress.max = st.total; progress.value = st.downloaded; }
+    else progress.removeAttribute('value');
+    button.textContent = st.state === 'failed' ? T('Повторить установку') : T('Установить переводчик');
+    button.hidden = st.state === 'ready' || st.state === 'unsupported';
+    button.disabled = st.state !== 'missing' && st.state !== 'failed';
+  }
+
+  function loadTranslator(install) {
+    if ((!install && translatorPending) || page !== 'chat' || TABS.chat !== 'platforms') return;
+    var requestId = ++translatorRequest;
+    clearTimeout(translatorTimer);
+    translatorPending = true;
+    if (install) { translatorState = { state: 'busy' }; showTranslator(); }
+    var request = install ? post('/api/chat/translator/install') : api('GET', '/api/chat/translator');
+    request.catch(function () { return { state: 'offline' }; }).then(function (st) {
+      if (requestId !== translatorRequest) return;
+      translatorState = st;
+      translatorPending = false;
+      showTranslator();
+      translatorTimer = setTimeout(function () { loadTranslator(false); }, translatorState.state === 'busy' ? 650 : 4000);
+    });
+  }
+
   function renderChatPlatforms() {
     var box = $('chat-platforms');
     if (!box || !S.chat) return;
@@ -2935,7 +2983,14 @@
     var c = S.chat;
     var s = S.settings;
 
-    box.appendChild(h('div', { class: 'card' }, settingField(T('Переводить входящие сообщения на язык панели'), 'chatAutoTranslate', { type: 'check', hint: T('Twitch и YouTube: бот публикует перевод в исходном чате. Kick и VK: перевод виден только в доке и на телефоне.') })));
+    box.appendChild(h('div', { class: 'card' },
+      h('h2', { text: T('Перевод чата') }),
+      h('p', { class: 'muted small', id: 'translator-status', role: 'status' }),
+      h('progress', { id: 'translator-progress', hidden: true, 'aria-label': T('Ход установки') }),
+      h('button', { id: 'translator-install', class: 'small primary', disabled: true, onclick: function () { loadTranslator(true); } }),
+      settingField(T('Переводить входящие сообщения на язык панели'), 'chatAutoTranslate', { type: 'check', hint: T('Twitch и YouTube: бот публикует перевод в исходном чате. Kick и VK: перевод виден только в доке и на телефоне.') })));
+    showTranslator();
+    loadTranslator(false);
 
     // Twitch
     var tw = chatTwitchView(c);

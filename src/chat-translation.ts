@@ -58,7 +58,7 @@ export async function translateDraft(raw: unknown, translate: Translate, lang: L
   let result: string;
   try { result = (await translate(text, from, from === 'ru' ? 'en' : 'ru')).trim(); }
   catch {
-    throw new Error(lang === 'en' ? 'Local translation failed. Check the setup in docs/LOCAL-TRANSLATION.md.' : 'Локальный перевод не удался. Проверьте установку по инструкции docs/LOCAL-TRANSLATION.md.');
+    throw new Error(lang === 'en' ? 'Check the translator in the desktop panel under Chat → Platforms.' : 'Проверьте переводчик в панели на компьютере в разделе «Чат → Площадки».');
   }
   if (!result || [...result].length > 500) throw new Error(lang === 'en' ? 'Translation is empty or too long.' : 'Перевод пуст или слишком длинный.');
   return { text: result };

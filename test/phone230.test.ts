@@ -69,6 +69,9 @@ test('phone commands, pairing, revocation and isolation from desktop management'
   }
   assert.equal((await get('/r/api/state','GET','wrong')).status, 401);
   assert.equal((await get('/r/api/chat','GET','wrong')).status, 401);
+  assert.equal((await get('/api/chat/translator/install','POST')).status, 405);
+  assert.equal((await get('/r/api/chat/translator/install','POST')).status, 404);
+  assert.equal((await get('/r/api/chat/translator')).status, 404);
   const { messages } = await (await get('/r/api/chat')).json() as { messages: unknown[] };
   assert.equal(messages.length, 50);
   assert.deepEqual(messages[0], { id: '1', platform: 'kick', name: 'Viewer', text: 'Hello' });

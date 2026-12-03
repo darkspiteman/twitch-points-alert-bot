@@ -24,6 +24,7 @@ const CYR = /[А-Яа-яЁё]/;
 // Словарь. Названия разделов и кнопок совпадают с английской панелью (public/panel/i18n.js).
 // ---------------------------------------------------------------------------------------------
 const EN: Array<[string, string]> = [
+  ['Проверьте переводчик в панели на компьютере в разделе «Чат → Площадки».', 'Check the translator in the desktop panel under Chat → Platforms.'],
   ['Локальный перевод не удался. Проверьте установку по инструкции docs/LOCAL-TRANSLATION.md.', 'Local translation failed. Check the setup in docs/LOCAL-TRANSLATION.md.'],
   ['Переводчик занят. Попробуйте чуть позже.', 'Translator busy. Try again shortly.'],
   ['Введите черновик на русском или английском до 500 символов.', 'Enter a Russian or English draft (up to 500 characters).'],

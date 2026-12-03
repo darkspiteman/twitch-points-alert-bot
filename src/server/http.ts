@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import type { App } from '../app.ts';
+import { TranslationInstaller } from '../translation-installer.ts';
 import { PUBLIC_DIR, validateSettingsPatch, publicSettings, SUPPORT_LINKS, SECRET_SETTINGS, APP_VERSION } from '../config.ts';
 import { FindError, KLIPY_TYPES, type KlipyType } from '../find.ts';
 import { HelixError } from '../twitch/helix.ts';
@@ -102,6 +103,9 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
 
   // 2.1.0: общий чат.
   add('GET', '/api/chat', () => ({ chat: app.chatStatus() }));
+  const translator = new TranslationInstaller(message => app.log.warn(message));
+  add('GET', '/api/chat/translator', () => translator.status());
+  add('POST', '/api/chat/translator/install', () => translator.start());
   add('POST', '/api/chat/translate', async (_q, _r, _p, body) => {
     try { return await app.translateChatDraft((body as { text?: unknown } | null)?.text); }
     catch (e) { throw new HttpError(400, (e as Error).message); }

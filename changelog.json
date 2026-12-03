@@ -1,5 +1,15 @@
 [
   {
+    "version": "2.5.0",
+    "date": "2026-12-03",
+    "changes": [
+      "В разделе «Чат → Площадки» появилась кнопка «Установить переводчик». Панель сама скачивает программу и модели, показывает ход установки и проверяет перевод в обе стороны. После обрыва загрузку можно повторить."
+    ],
+    "changes_en": [
+      "Install the offline translator from Chat → Platforms. The panel downloads the runtime and models, shows progress and tests both directions. You can retry an interrupted installation."
+    ]
+  },
+  {
     "version": "2.4.0",
     "date": "2026-12-03",
     "changes": [

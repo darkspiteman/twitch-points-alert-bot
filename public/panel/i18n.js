@@ -5,6 +5,24 @@
   'use strict';
 
   var EN = {
+    'Проверяем перевод в обе стороны…': 'Testing translation in both directions…',
+    'Установка уже идёт в другой копии бота…': 'Another copy of the bot is installing the translator…',
+    'Скачиваем Python для переводчика…': 'Downloading Python for the translator…',
+    'Устанавливаем библиотеки перевода…': 'Installing translation libraries…',
+    'Скачиваем модель для перевода на английский…': 'Downloading the Russian-to-English model…',
+    'Скачиваем модель для перевода на русский…': 'Downloading the English-to-Russian model…',
+    'Распаковываем и проверяем модель…': 'Unpacking and testing the model…',
+    'Проверяем переводчик…': 'Checking the translator…',
+    'Переводчик и обе языковые модели займут около 400 МБ при скачивании.': 'The translator and both language models are about 400 MB to download.',
+    'Переводчик готов. Русский ↔ английский работает без интернета.': 'Translator ready. Russian ↔ English works offline.',
+    'Для установки переводчика нужна 64-разрядная Windows (x64).': 'The translator requires 64-bit Windows (x64).',
+    'Установка не завершена. Проверьте подключение и свободное место, затем повторите установку.': 'Setup did not finish. Check your connection and free disk space, then retry.',
+    'Переводчик не прошёл проверку. Повторите установку, чтобы восстановить его.': 'The translator failed its self-test. Retry installation to repair it.',
+    '{0} из {1} МБ': '{0} of {1} MB',
+    'Повторить установку': 'Retry installation',
+    'Установить переводчик': 'Install translator',
+    'Перевод чата': 'Chat translation',
+    'Ход установки': 'Installation progress',
     'Переводить входящие сообщения на язык панели': 'Translate incoming messages into the panel language',
     'Twitch и YouTube: бот публикует перевод в исходном чате. Kick и VK: перевод виден только в доке и на телефоне.': 'Twitch and YouTube: the bot posts translations in the original chat. Kick and VK: translations appear only in the dock and on the phone.',
     // ---- публичная версия: переход с TriggerFyre ----
