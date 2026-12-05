@@ -100,8 +100,10 @@ export interface MomentsDeps {
   save: (json: string) => void;
   isLive: () => boolean;
   stream: () => { id: string; startedAt: number } | null;
-  /** OBS Studio (null — выбран Streamlabs). */
+  /** OBS Studio или Streamlabs Desktop. */
   obs: () => ObsLike | null;
+  /** Короткое название выбранной программы ('OBS' или 'Streamlabs'). */
+  appShort?: () => string;
   marker: (description: string) => Promise<number>;
   clip: (() => Promise<{ id: string; url: string }>) | null;
   channel: () => string;
@@ -316,9 +318,10 @@ export class Moments extends EventEmitter {
       id: crypto.randomUUID().slice(0, 8), at, stream: st?.id ?? '', offset: st ? Math.max(0, Math.round((at - st.startedAt) / 1000)) : null,
       reason, detail: str(detail, 140), by: str(by, 50), video: '', videoState: 'none', note: '', duration: 0, thumb: false, marker: false, clipUrl: '',
     };
+    const isSl = this.d.appShort?.() === 'Streamlabs';
     if (this.cfg.video) {
       if (!obs) m.note = 'Видео моментов сохраняется только в OBS Studio';
-      else if (obs.state !== 'ok') m.note = 'Нет связи с OBS — видео не сохранено';
+      else if (obs.state !== 'ok') m.note = isSl ? 'Нет связи со Streamlabs — видео не сохранено' : 'Нет связи с OBS — видео не сохранено';
       else m.videoState = 'pending';
     }
     this.list.unshift(m);
@@ -354,13 +357,14 @@ export class Moments extends EventEmitter {
     }
   }
 
-  /** Сохранить буфер повтора OBS и дождаться файла. */
+  /** Сохранить буфер повтора OBS/Streamlabs и дождаться файла. */
   private async saveReplay(): Promise<string> {
+    const isSl = this.d.appShort?.() === 'Streamlabs';
     const obs = this.d.obs();
-    if (!obs || obs.state !== 'ok') throw new Error('Нет связи с OBS — видео не сохранено');
+    if (!obs || obs.state !== 'ok') throw new Error(isSl ? 'Нет связи со Streamlabs — видео не сохранено' : 'Нет связи с OBS — видео не сохранено');
     let active = false;
     try { active = Boolean((await obs.request('GetReplayBufferStatus')).outputActive); } catch { active = false; }
-    if (!active) throw new Error('В OBS не включён буфер повтора');
+    if (!active) throw new Error(isSl ? 'В Streamlabs не включён буфер повтора' : 'В OBS не включён буфер повтора');
     const last = async () => { try { return String((await obs.request('GetLastReplayBufferReplay')).savedReplayPath ?? ''); } catch { return ''; } };
     const before = await last();
     await obs.request('SaveReplayBuffer');
@@ -369,11 +373,11 @@ export class Moments extends EventEmitter {
       await new Promise((r) => setTimeout(r, 300));
       const p = await last();
       if (p && p !== before) {
-        if (!validVideoPath(p)) throw new Error('OBS не сообщил, куда сохранил видео');
+        if (!validVideoPath(p)) throw new Error(isSl ? 'Streamlabs не сообщил, куда сохранил видео' : 'OBS не сообщил, куда сохранил видео');
         return p;
       }
     }
-    throw new Error('OBS не сообщил, куда сохранил видео');
+    throw new Error(isSl ? 'Streamlabs не сообщил, куда сохранил видео' : 'OBS не сообщил, куда сохранил видео');
   }
 
   private async makeThumb(m: Moment): Promise<void> {
@@ -394,25 +398,31 @@ export class Moments extends EventEmitter {
     this.persist();
   }
 
-  /** OBS начал трансляцию (или бот подключился во время эфира): включить буфер повтора. */
+  /** OBS/Streamlabs начал трансляцию (или бот подключился во время эфира): включить буфер повтора. */
   async ensureReplay(): Promise<void> {
     if (this.stopped || !this.cfg.video || !this.cfg.autoReplay) return;
+    const isSl = this.d.appShort?.() === 'Streamlabs';
     const obs = this.d.obs();
     if (!obs || obs.state !== 'ok') return;
     try {
       if ((await obs.request('GetReplayBufferStatus')).outputActive) return;
       await obs.request('StartReplayBuffer');
-      this.d.journal('info', 'moment', 'Буфер повтора OBS включён — бот сохраняет видео моментов');
+      this.d.journal('info', 'moment', isSl
+        ? 'Буфер повтора Streamlabs включён — бот сохраняет видео моментов'
+        : 'Буфер повтора OBS включён — бот сохраняет видео моментов');
     } catch (e) {
-      this.d.journal('warn', 'moment', `Не удалось включить буфер повтора OBS: ${(e as Error).message}. Включите его в OBS: «Настройки» → «Вывод» → «Буфер повтора».`);
+      this.d.journal('warn', 'moment', isSl
+        ? `Не удалось включить буфер повтора Streamlabs: ${(e as Error).message}. Включите его в Streamlabs: «Настройки» → «Вывод» → «Буфер повтора».`
+        : `Не удалось включить буфер повтора OBS: ${(e as Error).message}. Включите его в OBS: «Настройки» → «Вывод» → «Буфер повтора».`);
     }
   }
 
   /** Состояние буфера повтора — для настроек. */
   async replayStatus(): Promise<{ ok: boolean; active: boolean; error: string }> {
+    const isSl = this.d.appShort?.() === 'Streamlabs';
     const obs = this.d.obs();
     if (!obs) return { ok: false, active: false, error: 'Видео моментов сохраняется только в OBS Studio' };
-    if (obs.state !== 'ok') return { ok: false, active: false, error: 'Нет связи с OBS' };
+    if (obs.state !== 'ok') return { ok: false, active: false, error: isSl ? 'Нет связи со Streamlabs' : 'Нет связи с OBS' };
     try { return { ok: true, active: Boolean((await obs.request('GetReplayBufferStatus')).outputActive), error: '' }; } catch (e) {
       return { ok: false, active: false, error: (e as Error).message };
     }

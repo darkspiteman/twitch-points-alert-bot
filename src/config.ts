@@ -112,6 +112,10 @@ export interface Settings {
   obsWsPort: number;
   /** Пароль OBS WebSocket; пустая строка — взять из настроек OBS. В базе — зашифрован. */
   obsWsPassword: string;
+  /** Порт удалённого управления Streamlabs Desktop; 0 — авто (локальный канал pipe), >0 — WebSocket (обычно 59650). */
+  streamlabsWsPort: number;
+  /** API-токен удалённого управления Streamlabs Desktop; пусто — подключение по локальному каналу. В базе — зашифрован. */
+  streamlabsWsToken: string;
   /** Overlay статистики: какие показатели, через запятую (см. OVERLAY_FIELDS в stats.ts). */
   statsOverlayFields: string;
   statsOverlayLayout: 'row' | 'column';
@@ -168,7 +172,7 @@ export interface Settings {
   chatOverlayHideSec: number;
 }
 
-export const SECRET_SETTINGS = ['klipyApiKey', 'freesoundApiKey', 'obsWsPassword', 'telegramToken', 'youtubeClientSecret'] as const;
+export const SECRET_SETTINGS = ['klipyApiKey', 'freesoundApiKey', 'obsWsPassword', 'streamlabsWsToken', 'telegramToken', 'youtubeClientSecret'] as const;
 /** Признак зашифрованного ключа в базе: «enc:<DPAPI в base64>». */
 export const ENC_PREFIX = 'enc:';
 
@@ -220,6 +224,8 @@ export function defaultSettings(): Settings {
     language: '',
     obsWsPort: 0,
     obsWsPassword: '',
+    streamlabsWsPort: 0,
+    streamlabsWsToken: '',
     statsOverlayFields: 'session,viewers,chatters,followers,bitrate',
     statsOverlayLayout: 'row',
     statsOverlayStyle: 'dark',
@@ -285,6 +291,7 @@ export function validateSettingsPatch(patch: Record<string, unknown>): { ok: Par
         case 'overlayMaxHeightPct': num(k, 5, 100); break;
         case 'historyRetentionDays': num(k, 1, 3650); break;
         case 'obsWsPort': if (Number(patch[k]) !== 0) num(k, 1024, 65535); else out[k] = 0; break;
+        case 'streamlabsWsPort': if (Number(patch[k]) !== 0) num(k, 1024, 65535); else out[k] = 0; break;
         case 'statsOverlayScale': num(k, 50, 300); break;
         case 'ttsRate': num(k, 50, 300); break;
         case 'ttsVolume': num(k, 0, 100); break;
@@ -308,6 +315,11 @@ export function validateSettingsPatch(patch: Record<string, unknown>): { ok: Par
         case 'obsWsPassword': {
           const v = String(patch[k] ?? '');
           if (v.length > 200 || /[\r\n]/.test(v)) throw new Error('Пароль OBS WebSocket выглядит неверно');
+          out[k] = v; break;
+        }
+        case 'streamlabsWsToken': {
+          const v = String(patch[k] ?? '').trim();
+          if (v.length > 256 || /[\r\n\s]/.test(v)) throw new Error('Токен Streamlabs выглядит неверно');
           out[k] = v; break;
         }
         case 'statsOverlayFields': {

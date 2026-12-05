@@ -32,6 +32,7 @@ import { TtsEngine, wavDurationMs, ttsPrepare, chooseVoice, type RunFn } from '.
 import { PiperInstaller } from './piper.ts';
 import type { PlayItem } from './queue.ts';
 import { readObsWsConfig, type ObsWsConfig } from './obs-ws.ts';
+import { DEFAULT_SLOBS_PORT, type StreamlabsConfig } from './streamlabs-rpc.ts';
 import { writeStatsLoaders, type StatsLoaders } from './overlay-loader.ts';
 import { Counters } from './counters.ts';
 import { Telegram, summaryText, type TelegramChat } from './telegram.ts';
@@ -70,6 +71,10 @@ export interface AppOptions {
   /** Адрес OBS WebSocket (тесты: мок-сервер). */
   obsHost?: string;
   obsPollMs?: number;
+  /** Параметры Streamlabs Remote Control для тестов (мок-сервер / именованный канал / папка повторов). */
+  streamlabsHost?: string;
+  streamlabsPipePath?: string;
+  streamlabsReplayDir?: string;
   /** Интервалы опроса статистики Twitch (тесты). */
   statsIntervals?: ConstructorParameters<typeof StreamStats>[0]['intervals'];
   /** Обрыв эфира короче этого — тот же стрим (тесты ставят 0). */
@@ -186,10 +191,11 @@ export class App extends EventEmitter {
     });
     this.tts = new TtsEngine({ dir: path.join(opts.paths.dataDir, 'tts'), log: opts.logger.child('tts'), run: opts.ttsRun, piper: this.piper, runPiper: opts.piperRun });
     this.queue = new PlaybackQueue(this.hub, () => this.db.getSettings(), opts.logger.child('queue'), (item) => this.prepareItem(item));
-    // 2.2.0: действия в OBS (OBS — через то же подключение, что у статистики).
+    // 2.2.0: действия в OBS и Streamlabs (через то же подключение, что у статистики).
     this.actions = new Actions({
       log: opts.logger.child('actions'), journal: (l, t, m) => this.journal(l, t, m),
-      obs: () => (this.db.getSettings().streamApp === 'obs' ? this.stats.obs : null),
+      obs: () => this.stats.obs,
+      appShort: () => STREAM_APPS[this.db.getSettings().streamApp].short,
       isLive: () => this.stats.isLive(),
       sendChat: (text, to) => this.sendChat(text, to),
       playMedia: (id, percent) => {
@@ -211,8 +217,10 @@ export class App extends EventEmitter {
       helix: () => (this.auth.state.status === 'ok' ? this.helix : null),
       user: () => (this.auth.state.status === 'ok' && this.auth.user?.id ? this.auth.user : null),
       hasScope: (s) => this.auth.hasScope(s),
-      useObs: () => this.db.getSettings().streamApp === 'obs',
+      useObs: () => true,
+      streamApp: () => this.db.getSettings().streamApp,
       obsConfig: () => this.obsWsConfig(),
+      streamlabsConfig: () => this.streamlabsConfig(),
       loadSession: () => this.db.getMeta('stats_session'),
       saveSession: (json) => this.db.setMeta('stats_session', json),
       store: {
@@ -226,7 +234,7 @@ export class App extends EventEmitter {
         summaries: (limit) => this.db.streamSummaries<StreamSummary>(limit),
       },
       resumeMs: opts.statsResumeMs,
-      obsHost: opts.obsHost, obsPollMs: opts.obsPollMs, intervals: opts.statsIntervals,
+      obsHost: opts.obsHost, streamlabsHost: opts.streamlabsHost, obsPollMs: opts.obsPollMs, intervals: opts.statsIntervals,
     });
 
     this.remote = new RemoteStore({ load: () => this.db.getMeta('remote'), save: json => this.db.setMeta('remote', json) });
@@ -263,7 +271,8 @@ export class App extends EventEmitter {
       log: opts.logger.child('moments'), journal: (l, t, m) => { if (!this.stopping) this.journal(l, t, m); }, dataDir: opts.paths.dataDir,
       load: () => this.db.getMeta('moments'), save: (json) => this.db.setMeta('moments', json),
       isLive: () => this.stats.isLive(), stream: () => this.stats.sessionInfo(),
-      obs: () => (this.db.getSettings().streamApp === 'obs' ? this.stats.obs : null),
+      obs: () => this.stats.obs,
+      appShort: () => STREAM_APPS[this.db.getSettings().streamApp].short,
       marker: async (description) => {
         const user = this.auth.user;
         if (!user?.id || this.auth.state.status !== 'ok' || !this.auth.hasScope(SCOPE_MARKERS)) throw new Error('нет разрешения ставить метки');
@@ -310,6 +319,21 @@ export class App extends EventEmitter {
       enabled: s.obsWsPort ? null : file ? file.enabled : null,
       fromFile: !s.obsWsPassword && !!file,
       fileFound: !!file,
+    };
+  }
+
+  /** Настройки подключения к Streamlabs Desktop (Remote Control: локальный pipe или WebSocket). */
+  streamlabsConfig(): StreamlabsConfig & { effectivePort: number; mode: 'pipe' | 'ws'; tokenSet: boolean } {
+    const s = this.db.getSettings();
+    const useWs = Boolean(s.streamlabsWsToken) || s.streamlabsWsPort > 0;
+    return {
+      port: s.streamlabsWsPort,
+      token: s.streamlabsWsToken,
+      pipePath: this.opts.streamlabsPipePath,
+      replayDir: this.opts.streamlabsReplayDir,
+      effectivePort: s.streamlabsWsPort || DEFAULT_SLOBS_PORT,
+      mode: useWs ? 'ws' : 'pipe',
+      tokenSet: Boolean(s.streamlabsWsToken),
     };
   }
 
@@ -613,10 +637,10 @@ ${summaryText(last, this.lang)}` : head);
     };
   }
 
-  /** Сцены, источники и фильтры OBS для выпадающих списков (кэш 5 с). */
+  /** Сцены, источники и фильтры OBS / Streamlabs для выпадающих списков (кэш 5 с). */
   async obsInventory(): Promise<ObsInventory> {
-    if (this.db.getSettings().streamApp !== 'obs') throw new Error('Действия в OBS работают только с OBS Studio');
-    if (this.stats.obs.state !== 'ok') throw new Error('Нет связи с OBS');
+    const isSl = this.db.getSettings().streamApp === 'streamlabs';
+    if (this.stats.obs.state !== 'ok') throw new Error(isSl ? 'Нет связи со Streamlabs' : 'Нет связи с OBS');
     if (this.inventoryCache && Date.now() - this.inventoryCache.at < 5000) return this.inventoryCache.data;
     const data = await obsInventory(this.stats.obs);
     this.inventoryCache = { at: Date.now(), data };
@@ -824,7 +848,12 @@ ${summaryText(last, this.lang)}` : head);
     this.hub.onStatsClients = (n) => this.stats.setClients(n);
     this.stats.on('update', () => { if (this.stopping) return; this.syncMomentsObs(); this.hub.broadcastStats(this.statsPayload()); });
     this.stats.obs.on('state', (st: string, msg: string) => {
-      if (st === 'auth_failed') this.journal('warn', 'obs', `${msg}. Проверьте пароль в «OBS / Streamlabs» → «Подключение к OBS».`);
+      if (st === 'auth_failed') {
+        const isSl = this.db.getSettings().streamApp === 'streamlabs';
+        this.journal('warn', 'obs', isSl
+          ? `${msg}. Проверьте токен в «OBS / Streamlabs» → «Подключение к Streamlabs».`
+          : `${msg}. Проверьте пароль в «OBS / Streamlabs» → «Подключение к OBS».`);
+      }
     });
 
     this.queue.on('change', (snap) => {
@@ -952,6 +981,7 @@ ${summaryText(last, this.lang)}` : head);
         try { this.db.setSecretPlain(k, await prot.unprotect(raw.slice(ENC_PREFIX.length))); } catch (e) {
           this.log.warn(`Ключ ${k} не расшифровывается`, e);
           if (k === 'obsWsPassword') this.journal('warn', 'settings', 'Не удалось расшифровать пароль OBS WebSocket (например, база перенесена с другого компьютера) — введите его заново в «OBS / Streamlabs» → «Подключение к OBS».');
+          else if (k === 'streamlabsWsToken') this.journal('warn', 'settings', 'Не удалось расшифровать токен Streamlabs (например, база перенесена с другого компьютера) — введите его заново в «OBS / Streamlabs» → «Подключение к Streamlabs».');
           else if (k === 'telegramToken') this.journal('warn', 'settings', 'Не удалось расшифровать токен бота Telegram (например, база перенесена с другого компьютера) — вставьте его заново в «Стрим» → «Telegram».');
           else if (k === 'youtubeClientSecret') this.journal('warn', 'settings', 'Не удалось расшифровать Client secret Google (например, база перенесена с другого компьютера) — вставьте его заново в «Чат» → «Площадки».');
           else this.journal('warn', 'settings', `Не удалось расшифровать ключ ${k === 'klipyApiKey' ? 'Klipy' : 'Freesound'} (например, база перенесена с другого компьютера) — вставьте его заново в «Настройки» → «Ключи сервисов».`);

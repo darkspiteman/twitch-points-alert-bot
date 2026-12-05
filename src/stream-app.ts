@@ -18,11 +18,18 @@ export interface StreamAppInfo {
   short: string;
   /** Имя процесса для проверки «уже запущена». */
   processName: string;
+  /** Все допустимые имена exe-файла программы (например, Streamlabs OBS.exe и Streamlabs Desktop.exe). */
+  processNames: string[];
 }
 
 export const STREAM_APPS: Record<StreamApp, StreamAppInfo> = {
-  obs: { name: 'OBS Studio', short: 'OBS', processName: 'obs64.exe' },
-  streamlabs: { name: 'Streamlabs Desktop', short: 'Streamlabs', processName: 'Streamlabs OBS.exe' },
+  obs: { name: 'OBS Studio', short: 'OBS', processName: 'obs64.exe', processNames: ['obs64.exe'] },
+  streamlabs: {
+    name: 'Streamlabs Desktop',
+    short: 'Streamlabs',
+    processName: 'Streamlabs OBS.exe',
+    processNames: ['Streamlabs OBS.exe', 'Streamlabs Desktop.exe'],
+  },
 };
 
 export function isStreamApp(v: unknown): v is StreamApp {
@@ -51,7 +58,10 @@ export function streamlabsExeCandidates(): string[] {
     out.push(path.join(pf, 'Streamlabs Desktop', 'Streamlabs OBS.exe'));
     out.push(path.join(pf, 'Streamlabs Desktop', 'Streamlabs Desktop.exe'));
   }
-  if (process.env.LOCALAPPDATA) out.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'Streamlabs Desktop', 'Streamlabs OBS.exe'));
+  if (process.env.LOCALAPPDATA) {
+    out.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'Streamlabs Desktop', 'Streamlabs OBS.exe'));
+    out.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'Streamlabs Desktop', 'Streamlabs Desktop.exe'));
+  }
   return out;
 }
 
@@ -74,14 +84,16 @@ export function resolveExe(s: StreamAppSettings, exists: (p: string) => boolean 
 
 /**
  * Можно ли запускать этот файл кнопкой «Запустить OBS/Streamlabs» и при автозапуске. Пустая строка — можно, иначе текст ошибки.
- * Только сам exe программы (obs64.exe / Streamlabs OBS.exe) и только из папок, куда другие пользователи Windows
+ * Только сам exe программы (obs64.exe / Streamlabs OBS.exe / Streamlabs Desktop.exe) и только из папок, куда другие пользователи Windows
  * писать не могут (Program Files, папка текущего пользователя). Иначе другой пользователь этого компьютера мог бы
  * через панель подложить свою программу, и бот запустил бы её от вашего имени.
  */
 export function launchDenied(exe: string, app: StreamApp, env: NodeJS.ProcessEnv = process.env): string {
-  const want = app === 'streamlabs' ? 'streamlabs obs.exe' : 'obs64.exe';
-  if (path.win32.basename(exe).toLowerCase() !== want) {
-    return `Запускать можно только ${app === 'streamlabs' ? '«Streamlabs OBS.exe»' : '«obs64.exe»'} — проверьте путь в «Настройки → Программа для стрима».`;
+  const allowed = STREAM_APPS[app].processNames.map((n) => n.toLowerCase());
+  if (!allowed.includes(path.win32.basename(exe).toLowerCase())) {
+    return app === 'streamlabs'
+      ? 'Запускать можно только «Streamlabs OBS.exe» или «Streamlabs Desktop.exe» — проверьте путь в «Настройки → Программа для стрима».'
+      : 'Запускать можно только «obs64.exe» — проверьте путь в «Настройки → Программа для стрима».';
   }
   const full = path.win32.resolve(exe).toLowerCase();
   const pub = path.win32.join(env.SystemDrive || 'C:', 'Users', 'Public').toLowerCase();

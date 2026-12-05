@@ -85,6 +85,7 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
   });
   add('GET', '/api/stats', () => {
     const cfg = app.obsWsConfig();
+    const sl = app.streamlabsConfig();
     const s = app.db.getSettings();
     return {
       ...app.statsPayload(),
@@ -95,6 +96,7 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
         dockUrl: `http://127.0.0.1:${app.port}/stats/dock`, overlayUrl: `http://127.0.0.1:${app.port}/stats/overlay`, counterUrl: `http://127.0.0.1:${app.port}/stats/counter`,
         streamApp: s.streamApp,
         obs: { fileFound: cfg.fileFound, enabled: cfg.enabled, port: cfg.port, passwordFromFile: cfg.fromFile, passwordSet: !!s.obsWsPassword, portManual: s.obsWsPort },
+        streamlabs: { port: sl.effectivePort, portManual: s.streamlabsWsPort, tokenSet: sl.tokenSet, mode: sl.mode },
         clients: app.hub.statsClientCount,
         sources: { ...app.hub.statsSources(), ...app.hub.chatSources() },
       },
@@ -169,7 +171,11 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
       note = ok.obsWsPassword ? 'Пароль OBS WebSocket сохранён.' : 'Пароль OBS WebSocket удалён — бот возьмёт его из настроек OBS.';
       app.journal('info', 'settings', note);
     }
-    if (ok.obsWsPassword !== undefined || ok.obsWsPort !== undefined || ok.streamApp !== undefined || ok.obsConfigDir !== undefined) app.stats.syncObs(true);
+    if (ok.streamlabsWsToken !== undefined) {
+      note = ok.streamlabsWsToken ? 'Токен Streamlabs сохранён.' : 'Токен Streamlabs удалён — бот будет подключаться по локальному каналу.';
+      app.journal('info', 'settings', note);
+    }
+    if (ok.obsWsPassword !== undefined || ok.obsWsPort !== undefined || ok.streamlabsWsToken !== undefined || ok.streamlabsWsPort !== undefined || ok.streamApp !== undefined || ok.obsConfigDir !== undefined) app.stats.syncObs(true);
     // «Награды только в эфире» включили или выключили — применить сразу.
     if (ok.rewardsOnlyLive !== undefined) void app.queueRewardsLive(null);
     if ((ok.ttsEnabled !== undefined || ok.ttsReview !== undefined || ok.counterStyle !== undefined || ok.counterScale !== undefined || ok.panelTheme !== undefined) && app.hub.statsClientCount > 0) app.hub.broadcastStats(app.statsPayload());
@@ -828,11 +834,12 @@ function launchObs(app: App): Promise<{ ok: boolean; already?: boolean; app: str
   const denied = exe ? launchDenied(exe, s.streamApp) : '';
   if (denied) return Promise.reject(new HttpError(400, denied));
   return new Promise((resolve, reject) => {
-    execFile('tasklist.exe', ['/FI', `IMAGENAME eq ${info.processName}`, '/NH'], { windowsHide: true }, (_e, out) => {
-      if (String(out).toLowerCase().includes(info.processName.toLowerCase())) return resolve({ ok: true, already: true, app: info.name });
+    execFile('tasklist.exe', ['/FO', 'CSV', '/NH'], { windowsHide: true }, (_e, out) => {
+      const lower = String(out).toLowerCase();
+      if (info.processNames.some((n) => lower.includes(`"${n.toLowerCase()}"`))) return resolve({ ok: true, already: true, app: info.name });
       if (!exe) {
         return reject(new HttpError(400, s.streamApp === 'streamlabs'
-          ? 'Streamlabs Desktop не найден. Укажите путь к «Streamlabs OBS.exe» в «Настройки → Программа для стрима».'
+          ? 'Streamlabs Desktop не найден. Укажите путь к «Streamlabs OBS.exe» или «Streamlabs Desktop.exe» в «Настройки → Программа для стрима».'
           : 'OBS не найден по указанному пути. Проверьте путь в «Настройки → Программа для стрима».'));
       }
       try {

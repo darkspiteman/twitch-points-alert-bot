@@ -43,6 +43,10 @@ export interface ObsSample {
   /** Длительность трансляции, мс. */
   durationMs: number;
   outputBytes: number;
+  /** Прямой битрейт (kbps), если программа отдаёт его сразу (Streamlabs Desktop). */
+  bitrateKbps?: number;
+  /** Прямой процент потерь кадров, если программа отдаёт его сразу (Streamlabs Desktop). */
+  droppedPct?: number;
   outputSkippedFrames: number;
   outputTotalFrames: number;
   congestion: number;

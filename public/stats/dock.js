@@ -151,9 +151,14 @@
       notes.push(['warn', t('scopes', [names.join(', ')])]);
     }
     var o = st.obs;
+    var isSl = o.app === 'streamlabs';
+    var pfx = isSl ? 'sl_' : 'obs_';
     if (!o.enabled) notes.push(['info', t('obs_streamlabs')]);
-    else if (o.state !== 'ok') notes.push([o.state === 'connecting' ? 'info' : 'warn', t('obs_' + o.state)]);
-    if (o.health && o.health !== 'good' && o.healthReason) notes.push([o.health === 'bad' ? 'bad' : 'warn', t('r_' + o.healthReason)]);
+    else if (o.state !== 'ok') notes.push([o.state === 'connecting' ? 'info' : 'warn', t(pfx + o.state)]);
+    if (o.health && o.health !== 'good' && o.healthReason) {
+      var rk = isSl && (o.healthReason === 'reconnecting' || o.healthReason === 'render') ? 'r_' + o.healthReason + '_sl' : 'r_' + o.healthReason;
+      notes.push([o.health === 'bad' ? 'bad' : 'warn', t(rk)]);
+    }
     for (var i = 0; i < notes.length; i++) root.appendChild(el('div', 'note ' + notes[i][0], notes[i][1]));
   }
 
@@ -532,7 +537,7 @@
     SECTION_IDS.forEach(function (id) { m.appendChild(checkbox(t('sec_' + id), hidden.indexOf(id) < 0, function (on) { toggleHidden(id, on); })); });
     var mics = (data && data.stats.obs.mics) || [];
     m.appendChild(el('div', 'menu-title', t('micWatch')));
-    if (!mics.length) m.appendChild(el('div', 'menu-empty', t('micNone')));
+    if (!mics.length) m.appendChild(el('div', 'menu-empty', t(data && data.stats && data.stats.obs && data.stats.obs.app === 'streamlabs' ? 'sl_micNone' : 'micNone')));
     mics.forEach(function (mic) {
       m.appendChild(checkbox(mic.name, micIgnore.indexOf(mic.name) < 0, function (on) {
         micIgnore = micIgnore.filter(function (x) { return x !== mic.name; });

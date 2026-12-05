@@ -436,19 +436,20 @@ test('бот: страница «Действия» подключает OBS, н
   assert.equal(fake.scenes['Игра'][1].enabled, false, 'вернули при остановке бота');
 });
 
-test('бот: Streamlabs Desktop — действия OBS не запускаются, понятная ошибка (и по-английски)', async () => {
+test('бот: Streamlabs Desktop без запущенного Streamlabs — понятная ошибка (и по-английски)', async () => {
   const fake = new FakeObs();
   const obsPort = await mockObsServer(fake);
   const { app, port } = await startApp(obsPort);
-  app.db.updateSettings({ streamApp: 'streamlabs' });
+  app.db.updateSettings({ streamApp: 'streamlabs', streamlabsWsPort: 19999 });
+  app.stats.syncObs(true);
   const inv = await api(port, 'GET', '/api/actions/obs');
-  assert.deepEqual(inv.j, { ok: false, error: 'Действия в OBS работают только с OBS Studio' });
+  assert.deepEqual(inv.j, { ok: false, error: 'Нет связи со Streamlabs' });
   const a = await api(port, 'POST', '/api/actions', { name: 'Флип', steps: FLIP });
   const r = await api(port, 'POST', `/api/actions/${a.j.id}/run`);
   assert.equal(r.status, 400);
-  assert.equal(r.j.error, 'Действия в OBS работают только с OBS Studio');
+  assert.equal(r.j.error, 'Нет связи со Streamlabs');
   // Английский язык панели — ошибка по-английски.
   app.db.updateSettings({ language: 'en' });
   const en = await api(port, 'POST', `/api/actions/${a.j.id}/run`);
-  assert.equal(en.j.error, 'OBS actions work only with OBS Studio');
+  assert.equal(en.j.error, 'No connection to Streamlabs');
 });

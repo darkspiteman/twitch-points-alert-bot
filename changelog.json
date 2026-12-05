@@ -1,5 +1,19 @@
 [
   {
+    "version": "2.6.0",
+    "date": "2026-12-05",
+    "changes": [
+      "Полная поддержка Streamlabs Desktop: бот подключается к Streamlabs Desktop напрямую (автоматически по локальному каналу или через «Настройки» → «Удалённое управление» по порту и API-токену).",
+      "В Streamlabs Desktop теперь работают все функции наравне с OBS Studio: битрейт, разрешение, FPS, потери кадров и контроль микрофонов в статистике и доке; «Действия» (сцены, источники, поворот/отражение, фильтры, звук, текст, медиа, возврат); «Моменты» с буфером повтора и вертикальными шортсами.",
+      "Кнопка запуска и автозапуск Streamlabs Desktop поддерживают как «Streamlabs OBS.exe», так и «Streamlabs Desktop.exe»; инструкции в разделе «OBS / Streamlabs» и статус в доке адаптируются под выбранную программу."
+    ],
+    "changes_en": [
+      "Full Streamlabs Desktop support: the bot connects directly to Streamlabs Desktop (automatically over the local pipe, or via Settings → Remote Control with port and API token).",
+      "All features now work in Streamlabs Desktop just like in OBS Studio: bitrate, resolution, FPS, dropped frames and microphone alerts in stats and dock; Actions (scenes, sources, flip/mirror, filters, audio, text, media, revert); Moments with Replay Buffer saving and vertical shorts.",
+      "Launch and autostart for Streamlabs Desktop support both “Streamlabs OBS.exe” and “Streamlabs Desktop.exe”; setup guides under “OBS / Streamlabs” and dock statuses adapt to the selected app."
+    ]
+  },
+  {
     "version": "2.5.0",
     "date": "2026-12-03",
     "changes": [

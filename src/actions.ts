@@ -94,8 +94,10 @@ export interface ObsLike {
 export interface ActionsDeps {
   log: ScopedLogger;
   journal: (level: 'info' | 'warn' | 'error', type: string, message: string) => void;
-  /** Подключение к OBS (null — программа для стрима не OBS Studio). */
+  /** Подключение к OBS Studio или Streamlabs Desktop. */
   obs: () => ObsLike | null;
+  /** Короткое название выбранной программы ('OBS' или 'Streamlabs'). */
+  appShort?: () => string;
   isLive: () => boolean;
   sendChat: (text: string, to: { twitch: boolean; youtube: boolean }) => Promise<{ results: Array<{ platform: string; ok: boolean; error?: string }> }>;
   playMedia: (mediaId: string, percent: number) => { ok: boolean; error?: string };
@@ -384,7 +386,7 @@ export class Actions extends EventEmitter {
     if (def.steps.some((s) => OBS_STEPS.has(s.type))) {
       const obs = this.d.obs();
       if (!obs) return { ok: false, error: 'Действия в OBS работают только с OBS Studio' };
-      if (obs.state !== 'ok') return { ok: false, error: 'Нет связи с OBS' };
+      if (obs.state !== 'ok') return { ok: false, error: this.appLabel() === 'Streamlabs' ? 'Нет связи со Streamlabs' : 'Нет связи с OBS' };
     }
     if (viewer && def.onlyLive && !this.d.isLive()) return { ok: false, error: `Действие «${def.name}» работает только в эфире` };
 
@@ -545,10 +547,12 @@ export class Actions extends EventEmitter {
     run.keys = [];
   }
 
+  private appLabel(): string { return this.d.appShort?.() || 'OBS'; }
+
   private obs(): ObsLike {
     const o = this.d.obs();
     if (!o) throw new Error('нужен OBS Studio');
-    if (o.state !== 'ok') throw new Error('нет связи с OBS');
+    if (o.state !== 'ok') throw new Error(this.appLabel() === 'Streamlabs' ? 'нет связи со Streamlabs' : 'нет связи с OBS');
     return o;
   }
 
@@ -652,7 +656,10 @@ export class Actions extends EventEmitter {
         return;
       case 'replay':
         try { await obs.request('SaveReplayBuffer'); } catch (e) {
-          throw new Error(/not active|не активен|604|501/i.test((e as Error).message) ? 'в OBS не запущен «Буфер повтора» (Replay Buffer)' : (e as Error).message);
+          const msg = this.appLabel() === 'Streamlabs'
+            ? 'в Streamlabs не запущен «Буфер повтора» (Replay Buffer)'
+            : 'в OBS не запущен «Буфер повтора» (Replay Buffer)';
+          throw new Error(/not active|не активен|604|501/i.test((e as Error).message) ? msg : (e as Error).message);
         }
         return;
       default: break;

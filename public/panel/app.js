@@ -599,12 +599,14 @@
 
   function actionsObsBox() {
     var o = S.actions.obs;
-    if (o.app !== 'obs') return h('div', { class: 'warnbox', text: T('Действия в OBS работают только с OBS Studio. Сейчас выбран Streamlabs Desktop: без OBS работают только шаги «Сообщение в чат», «Звук бота» и «Подождать».') });
+    var isSl = o.app === 'streamlabs';
     if (o.state !== 'ok') {
-      return h('div', { class: 'warnbox' }, T('Нет связи с OBS'), o.message ? ': ' + o.message : '', '. ',
-        T('Запустите OBS и включите сервер WebSocket: «Сервис» → «Настройки сервера WebSocket».'), ' ', goLink(T('Подключение к OBS →'), 'obs'));
+      return h('div', { class: 'warnbox' }, isSl ? T('Нет связи со Streamlabs') : T('Нет связи с OBS'), o.message ? ': ' + o.message : '', '. ',
+        isSl ? T('Запустите Streamlabs Desktop (бот подключается автоматически по локальному каналу или через «Настройки» → «Удалённое управление»).')
+          : T('Запустите OBS и включите сервер WebSocket: «Сервис» → «Настройки сервера WebSocket».'), ' ',
+        goLink(isSl ? T('Подключение к Streamlabs →') : T('Подключение к OBS →'), 'obs'));
     }
-    return h('div', { class: 'infobox' }, h('b', { text: T('OBS на связи') }),
+    return h('div', { class: 'infobox' }, h('b', { text: isSl ? T('Streamlabs на связи') : T('OBS на связи') }),
       INV ? T(' — сцен: {0}, источников: {1}, фильтров: {2}.', [INV.scenes.length, INV.inputs.length, countFilters(INV)]) : (invError ? ' — ' + invError : T(' — загружаю список сцен…')), ' ',
       h('button', { class: 'ghost small', text: T('Обновить список'), onclick: function () { loadInventory(true); } }));
   }
@@ -782,7 +784,9 @@
         append(args, nums(T('Громкость, %'), 'percent', 0, 100, 5, '%'));
         hint = T('Звук играет через оповещения бота — в общей очереди с наградами.');
         break;
-      case 'replay': hint = T('Сохраняет последние секунды стрима в файл. В OBS должен быть запущен «Буфер повтора» (Replay Buffer).'); break;
+      case 'replay': hint = streamApp() === 'streamlabs'
+        ? T('Сохраняет последние секунды стрима в файл. В Streamlabs должен быть запущен «Буфер повтора» (Replay Buffer).')
+        : T('Сохраняет последние секунды стрима в файл. В OBS должен быть запущен «Буфер повтора» (Replay Buffer).'); break;
       case 'wait': append(args, nums(T('Секунд'), 'seconds', 0.1, 600, 0.5, T('секунд'))); break;
     }
     var move = function (d) { var j = i + d; var x = steps[j]; steps[j] = steps[i]; steps[i] = x; save(); };
@@ -895,12 +899,14 @@
         opt(T('Не уводить со сцен'), T('Пока в эфире эти сцены, действия зрителей не меняют сцену — например, на заставке «Скоро начнём».'), null),
         h('div', { class: 'chips' }, sf.protectedScenes.map(function (n) {
           return h('button', { class: 'chip active', title: T('Убрать'), onclick: function () { saveSafety({ protectedScenes: sf.protectedScenes.filter(function (x) { return x !== n; }) }); } }, n + ' ×');
-        }), INV ? addSel : h('span', { class: 'small muted', text: T('Список сцен появится, когда бот подключится к OBS') })),
+        }), INV ? addSel : h('span', { class: 'small muted', text: streamApp() === 'streamlabs' ? T('Список сцен появится, когда бот подключится к Streamlabs') : T('Список сцен появится, когда бот подключится к OBS') })),
         opt(T('Вернуть через, мин'), T('Если у действия зрителя нет возврата, бот всё равно вернёт источники, фильтры, звук и текст через это время. 0 — не возвращать.'), mins)),
       h('div', { class: 'card' }, h('h2', { text: T('Что нужно') }),
         h('ul', { class: 'small' },
-          h('li', { text: T('OBS Studio 28 или новее с включённым сервером WebSocket: «Сервис» → «Настройки сервера WebSocket». Бот подключается так же, как для статистики, и сам берёт пароль из настроек OBS.') }),
-          h('li', { text: T('Сцены, источники и фильтры выбираются из списков — бот берёт их из OBS. Если переименовать источник в OBS, выберите его в действии заново.') }),
+          h('li', { text: streamApp() === 'streamlabs'
+            ? T('Запущенный Streamlabs Desktop: бот подключается автоматически по локальному каналу (или через «Настройки» → «Удалённое управление» по порту и токену на странице «OBS / Streamlabs»).')
+            : T('OBS Studio 28 или новее с включённым сервером WebSocket: «Сервис» → «Настройки сервера WebSocket». Бот подключается так же, как для статистики, и сам берёт пароль из настроек OBS.') }),
+          h('li', { text: T('Сцены, источники и фильтры выбираются из списков — бот берёт их из {0}. Если переименовать источник, выберите его в действии заново.', [appShort()]) }),
           h('li', { text: T('Действия зрителей идут по очереди, одно за другим. Кнопки стримера и «Тест» — сразу.') }),
           h('li', { text: T('Всё, что делают действия, записывается в «Журнал».') }))));
   }
@@ -936,7 +942,7 @@
     var buttons = A.list.filter(function (a) { return a.button && a.enabled; });
     card.appendChild(h('div', { class: 'card-head' }, h('h2', { text: T('Действия') }),
       btn('x', T('Стоп — вернуть всё'), { class: 'danger small', title: T('Остановить все действия, очистить их очередь и вернуть всё как было'), onclick: stopAllActions })));
-    if (A.obs.app === 'obs' && A.obs.state !== 'ok') card.appendChild(h('div', { class: 'warnbox', style: 'margin:0 0 10px', text: T('Нет связи с OBS — действия в OBS не выполнятся') }));
+    if (A.obs.state !== 'ok') card.appendChild(h('div', { class: 'warnbox', style: 'margin:0 0 10px', text: A.obs.app === 'streamlabs' ? T('Нет связи со Streamlabs — действия не выполнятся') : T('Нет связи с OBS — действия в OBS не выполнятся') }));
     if (A.runs.length) {
       var box = h('div', { class: 'running' });
       A.runs.forEach(function (r) {
@@ -1038,9 +1044,8 @@
     var M = S.moments;
     if (shortEd && M.list.some(function (m) { return m.id === shortEd.id; })) { renderShortEditor(root); return; }
     shortEd = null;
-    root.appendChild(pageHead(T('Моменты'), T('Бот сам отмечает яркие моменты стрима — всплеск чата, рейд, донаты, награды — и сохраняет видео из OBS. После стрима из момента одной кнопкой получается вертикальное видео для YouTube Shorts и TikTok.'),
+    root.appendChild(pageHead(T('Моменты'), T('Бот сам отмечает яркие моменты стрима — всплеск чата, рейд, донаты, награды — и сохраняет видео из {0}. После стрима из момента одной кнопкой получается вертикальное видео для YouTube Shorts и TikTok.', [appShort()]),
       [btn('star', T('Момент!'), { class: 'primary', disabled: !M.cfg.manual, title: T('Отметить момент сейчас: бот сохранит последние секунды стрима'), onclick: markMoment })]));
-    if (M.app !== 'obs') root.appendChild(h('div', { class: 'warnbox', text: T('Видео моментов сохраняется только в OBS Studio. В Streamlabs Desktop работают метки в записи и клипы Twitch.') }));
     root.appendChild(pageTabs([['list', T('Моменты стрима'), M.list.length], ['shorts', T('Шортсы'), M.shorts.length], ['settings', T('Как ловить моменты')]], TABS.moments, function (t) { TABS.moments = t; renderMoments(); }));
     if (TABS.moments === 'shorts') renderShortsTab(root);
     else if (TABS.moments === 'settings') renderMomentsSettings(root);
@@ -1167,14 +1172,17 @@
       opt(T('Удалять моменты и их видео старше, дн.'), T('Видео из OBS занимают место: обычно 30–100 МБ на момент. 0 — не удалять.'), numIn('keepDays', T('Удалять старше, дн.'), 0, 365)));
     root.appendChild(h('div', { class: 'grid cols-2' }, catchCard, saveCard));
 
-    var rb = h('div', { class: 'infobox', text: T('Проверяю буфер повтора в OBS…') });
-    var obsCard = h('div', { class: 'card' }, h('h2', { text: T('Один раз в OBS') }),
+    var isSlM = M.app === 'streamlabs';
+    var rb = h('div', { class: 'infobox', text: T('Проверяю буфер повтора в {0}…', [appShort()]) });
+    var obsCard = h('div', { class: 'card' }, h('h2', { text: T('Один раз в {0}', [appShort()]) }),
       h('ol', { class: 'small' },
-        h('li', { text: T('«Настройки» → «Вывод» → «Буфер повтора» → «Включить буфер повтора». Длительность — 30–60 с.') }),
+        h('li', { text: isSlM
+          ? T('«Настройки» → «Вывод» → «Буфер повтора» → включите буфер повтора (длительность 30–60 с) и проверьте папку сохранения видео.')
+          : T('«Настройки» → «Вывод» → «Буфер повтора» → «Включить буфер повтора». Длительность — 30–60 с.') }),
         h('li', { text: T('Остальное бот сделает сам: включит буфер в начале эфира и сохранит видео в момент.') })), rb);
     api('GET', '/api/moments/replay').then(function (r) {
       rb.className = r.ok && r.active ? 'infobox' : 'warnbox';
-      rb.textContent = r.ok ? (r.active ? T('Буфер повтора в OBS сейчас включён.') : T('Буфер повтора в OBS сейчас выключен — бот включит его, когда начнётся эфир (если он настроен в OBS).')) : r.error;
+      rb.textContent = r.ok ? (r.active ? T('Буфер повтора в {0} сейчас включён.', [appShort()]) : T('Буфер повтора в {0} сейчас выключен — бот включит его, когда начнётся эфир (если он настроен в программе).', [appShort()])) : r.error;
     }, function () { rb.textContent = ''; });
     var ff = M.ffmpeg;
     var ffCard = h('div', { class: 'card' }, h('h2', { text: T('Программа для шортсов') }),
@@ -2681,8 +2689,20 @@
   /** Состояние подключений (обновляется раз в 4 с, пока страница открыта). */
   function obsStateView() {
     var o = ST.stats.obs;
+    if (ST.setup.streamApp === 'streamlabs') {
+      var sl = ST.setup.streamlabs || { port: 59650, mode: 'pipe', tokenSet: false };
+      if (o.state === 'ok') return { cls: 'ok', text: T('Подключено'), detail: o.streaming ? T('Идёт трансляция') : T('Streamlabs подключён, трансляция не идёт') };
+      if (o.state === 'off') return { cls: 'warn', text: T('Ждёт'), detail: T('Подключение начнётся, когда открыта док-панель, overlay статистики или эта страница.') };
+      if (o.state === 'auth_failed') return { cls: 'bad', text: T('Неверный токен'), detail: T('Скопируйте API-токен из Streamlabs («Настройки» → «Удалённое управление») и вставьте ниже.') };
+      return {
+        cls: 'warn',
+        text: T('Нет связи со Streamlabs'),
+        detail: sl.mode === 'ws'
+          ? T('Streamlabs Desktop не запущен или удалённое управление недоступно (порт {0}).', [sl.port])
+          : T('Запустите Streamlabs Desktop (бот подключается автоматически по локальному каналу).'),
+      };
+    }
     var su = ST.setup.obs;
-    if (ST.setup.streamApp !== 'obs') return { cls: 'warn', text: T('Только OBS Studio'), detail: T('Время, зрители, чат, фолловеры и подписчики работают и со Streamlabs, а битрейт, разрешение и потери кадров бот берёт из OBS Studio.') };
     if (o.state === 'ok') return { cls: 'ok', text: T('Подключено'), detail: o.streaming ? T('Идёт трансляция') : T('OBS подключён, трансляция не идёт') };
     if (o.state === 'off') return { cls: 'warn', text: T('Ждёт'), detail: T('Подключение начнётся, когда открыта док-панель, overlay статистики или эта страница.') };
     if (o.state === 'disabled' || (su.fileFound && su.enabled === false)) return { cls: 'bad', text: T('Сервер WebSocket выключен'), detail: T('Включите его в OBS (шаги ниже).') };
@@ -2695,7 +2715,16 @@
     var inp = h('input', { type: 'password', autocomplete: 'off', placeholder: su.obs.passwordSet ? T('сохранён') : su.obs.fileFound ? T('берётся из настроек OBS') : '' });
     inp.addEventListener('change', function () { if (inp.value) saveSetting('obsWsPassword', inp.value).then(function () { inp.value = ''; loadStats(); }); });
     return h('div', { class: 'field' }, h('label', { text: T('Пароль WebSocket (если бот не нашёл сам)') }), inp,
-      su.obs.passwordSet ? h('button', { class: 'small', style: 'margin-top:4px', text: T('Брать пароль из OBS'), onclick: function () { saveSetting('obsWsPassword', '').then(function () { loadStats().then(renderStats); }); } }) : null);
+      su.obs.passwordSet ? h('button', { class: 'small', style: 'margin-top:4px', text: T('Брать пароль из OBS'), onclick: function () { saveSetting('obsWsPassword', '').then(function () { loadStats().then(renderObs); }); } }) : null);
+  }
+
+  /** API-токен удалённого управления Streamlabs Desktop (необязателен: без него бот работает через локальный канал). */
+  function streamlabsTokenField(su) {
+    var sl = su.streamlabs || { tokenSet: false };
+    var inp = h('input', { type: 'password', autocomplete: 'off', placeholder: sl.tokenSet ? T('сохранён') : T('необязателен (локальный канал)') });
+    inp.addEventListener('change', function () { if (inp.value.trim()) saveSetting('streamlabsWsToken', inp.value.trim()).then(function () { inp.value = ''; loadStats().then(renderObs); }); });
+    return h('div', { class: 'field' }, h('label', { text: T('API-токен Streamlabs (если нужен WebSocket)') }), inp,
+      sl.tokenSet ? h('button', { class: 'small', style: 'margin-top:4px', text: T('Подключаться автоматически'), onclick: function () { saveSetting('streamlabsWsToken', '').then(function () { loadStats().then(renderObs); }); } }) : null);
   }
 
   function renderStatsStatus() {
@@ -2708,7 +2737,7 @@
       : miss.length ? { cls: 'warn', text: T('Не все права'), detail: T('Нет прав: {0}. Нажмите «Войти заново» — Twitch спросит разрешение на статистику.', [miss.join(', ')]) }
         : { cls: 'ok', text: T('Подключено'), detail: T('Зрители, чат, фолловеры, подписчики') };
     box.appendChild(h('div', { class: 'grid cols-2' },
-      statCard('OBS WebSocket', obsStateView()),
+      statCard(ST.setup.streamApp === 'streamlabs' ? 'Streamlabs Desktop' : 'OBS WebSocket', obsStateView()),
       statCard('Twitch', tw, a.status === 'ok' && miss.length ? [h('button', { class: 'small primary', text: T('Войти заново'), onclick: function () { act(post('/api/auth/login')).then(function () { goTo('settings', 'twitch'); }); } })] : null)));
   }
 
@@ -3097,18 +3126,23 @@
       if (v === 'all' && !confirm(T('Показать чат всех подключённых площадок зрителям на экране стрима?\n\nЕсли вы стримите одновременно на Twitch и другие площадки, это нарушает правила Twitch: сначала придёт предупреждение, затем возможны санкции. Ответственность — на вас.'))) { modeSel.value = cur; return; }
       saveSetting('chatOverlay', v).then(renderObs);
     });
+    var isSlChat = streamApp() === 'streamlabs';
     return [
-      srcCard('dock', T('Док чата'), T('по желанию'), 'st-chatdock', h('span', null, T('Сообщения со всех подключённых площадок в одном окне OBS. Отсюда можно писать в Twitch и YouTube. Площадки — в разделе '), goLink(T('«Чат» → «Площадки»'), 'chat', 'platforms'), '.'), [
-        su.chatDockLoader ? copyField(fileUrl(su.chatDockLoader), T('Адрес скопирован')) : copyField(su.chatDockUrl, T('Адрес скопирован')),
+      srcCard('dock', T('Док чата'), T('по желанию'), 'st-chatdock', h('span', null, T('Сообщения со всех подключённых площадок в одном окне {0}. Отсюда можно писать в Twitch и YouTube. Площадки — в разделе ', [appShort()]), goLink(T('«Чат» → «Площадки»'), 'chat', 'platforms'), '.'), [
+        isSlChat ? copyField(su.chatDockUrl, T('Адрес скопирован'), h('a', { class: 'btn', href: '/chat/dock', target: '_blank', text: T('Открыть') }))
+          : (su.chatDockLoader ? copyField(fileUrl(su.chatDockLoader), T('Адрес скопирован')) : copyField(su.chatDockUrl, T('Адрес скопирован'))),
         howTo(T('Как добавить'), h('div', null,
-          h('ol', null,
+          isSlChat ? h('ol', null,
+            h('li', { text: T('В Streamlabs Desktop: слева «Editor» → «Layout Editor».') }),
+            h('li', { text: T('Перетащите элемент «Website» в свободное место, вставьте адрес выше и нажмите «Save Changes».') }))
+          : h('ol', null,
             h('li', { text: T('В OBS откройте меню «Док-панели» → «Пользовательские док-панели браузера…».') }),
             h('li', { text: T('В пустой строке: имя — «Чат», адрес — скопируйте сюда:') }),
             h('li', { text: T('Нажмите «Применить» и перетащите окно к краю OBS.') })),
-          h('p', { class: 'small' }, h('b', { text: T('Streamlabs Desktop:') + ' ' }),
-            T('слева «Editor» → «Layout Editor» → перетащите элемент «Website» в свободное место, вставьте адрес ниже и нажмите «Save Changes».')),
-          h('div', { class: 'field', style: 'margin:0' }, h('label', { text: T('Если адрес файла не открывается — используйте этот (тогда запускайте бота раньше OBS):') }),
-            copyField(su.chatDockUrl, T('Адрес скопирован'), h('a', { class: 'btn', href: '/chat/dock', target: '_blank', text: T('Открыть') }))))),
+          !isSlChat ? h('p', { class: 'small' }, h('b', { text: T('Streamlabs Desktop:') + ' ' }),
+            T('слева «Editor» → «Layout Editor» → перетащите элемент «Website» в свободное место, вставьте адрес ниже и нажмите «Save Changes».')) : null,
+          !isSlChat ? h('div', { class: 'field', style: 'margin:0' }, h('label', { text: T('Если адрес файла не открывается — используйте этот (тогда запускайте бота раньше OBS):') }),
+            copyField(su.chatDockUrl, T('Адрес скопирован'), h('a', { class: 'btn', href: '/chat/dock', target: '_blank', text: T('Открыть') }))) : null)),
       ]),
       srcCard('list', T('Чат на экране'), T('по желанию'), 'st-chatoverlay', T('Сообщения чата поверх стрима для зрителей: значок площадки, ник, текст, смайлики Twitch. Команды «!…» и известные боты не показываются.'), [
         h('div', { class: 'form-grid' },
@@ -3123,10 +3157,10 @@
         su.chatOverlayLoader ? copyField(su.chatOverlayLoader, T('Путь скопирован')) : copyField(su.chatOverlayUrl, T('Адрес скопирован')),
         howTo(T('Как добавить'), h('div', null,
           h('ol', null,
-            h('li', { text: T('В OBS в нужной сцене: «+» в «Источниках» → «Браузер». Название: «Чат».') }),
+            h('li', { text: isSlChat ? T('В Streamlabs Desktop в нужной сцене: «+» в «Источниках» → «Веб-источник» (Browser Source). Название: «Чат».') : T('В OBS в нужной сцене: «+» в «Источниках» → «Браузер». Название: «Чат».') }),
             h('li', { text: T('Поставьте галочку «Локальный файл» и выберите файл (путь можно вставить в строку «Имя файла»):') }),
             h('li', { text: T('Ширина 500, высота 600. Нажмите «ОК» и перетащите источник куда удобно.') })),
-          su.chatOverlayLoader ? h('div', { class: 'field', style: 'margin:0' }, h('label', { text: T('Или адрес (URL) — тогда запускайте бота раньше OBS:') }), copyField(su.chatOverlayUrl, T('Адрес скопирован'))) : null)),
+          su.chatOverlayLoader ? h('div', { class: 'field', style: 'margin:0' }, h('label', { text: T('Или адрес (URL) — тогда запускайте бота раньше {0}:', [appShort()]) }), copyField(su.chatOverlayUrl, T('Адрес скопирован'))) : null)),
       ]),
     ];
   }
@@ -3170,7 +3204,7 @@
     var root = clear($('page-obs'));
     var cur = streamApp();
     var appSwitch = h('div', { class: 'tabs', style: 'margin:0', role: 'group', 'aria-label': T('Где идёт стрим') }, ['obs', 'streamlabs'].map(function (k) {
-      return h('button', { class: cur === k ? 'active' : '', 'aria-pressed': cur === k ? 'true' : 'false', text: APPS[k].name, onclick: function () { saveSetting('streamApp', k).then(renderObs); } });
+      return h('button', { class: cur === k ? 'active' : '', 'aria-pressed': cur === k ? 'true' : 'false', text: APPS[k].name, onclick: function () { saveSetting('streamApp', k).then(loadStats).then(renderObs); } });
     }));
     root.appendChild(pageHead('OBS / Streamlabs', T('Всё, что добавляется в программу для стрима, — на одной странице. Зелёная метка — источник сейчас на связи с ботом.'), [appSwitch]));
     if (!ST) { root.appendChild(h('p', { class: 'muted', text: T('Загрузка…') })); loadStats().then(function () { if (page === 'obs') renderObs(); }); return; }
@@ -3195,17 +3229,22 @@
     // 2. Док статистики
     var dockFile = fileUrl(su.dockLoader);
     root.appendChild(srcCard('dock', T('Док статистики'), T('по желанию'), 'st-dock', T('Окно рядом со «Сценами»: время эфира, зрители, чат, очередь, проверка текста, счётчики, метки.'), [
-      dockFile ? copyField(dockFile, T('Адрес скопирован')) : copyField(su.dockUrl, T('Адрес скопирован')),
+      isSl ? copyField(su.dockUrl, T('Адрес скопирован'), h('a', { class: 'btn', href: '/stats/dock', target: '_blank', text: T('Открыть') }))
+        : (dockFile ? copyField(dockFile, T('Адрес скопирован')) : copyField(su.dockUrl, T('Адрес скопирован'))),
       howTo(T('Как добавить'), h('div', null,
-        h('ol', null,
+        isSl ? h('ol', null,
+          h('li', { text: T('В Streamlabs Desktop: слева «Editor» → «Layout Editor».') }),
+          h('li', { text: T('Перетащите элемент «Website» в свободное место, вставьте адрес выше и нажмите «Save Changes».') }),
+          h('li', { text: T('Значок ⚙ в доке — какие плитки и разделы показывать и за какими микрофонами следить.') }))
+        : h('ol', null,
           h('li', { text: T('В OBS откройте меню «Док-панели» → «Пользовательские док-панели браузера…».') }),
           h('li', { text: T('В пустой строке: имя — «Статистика», адрес — скопируйте сюда:') }),
           h('li', { text: T('Нажмите «Применить». Появится окно — перетащите его к краю OBS, рядом с «Микшером» или «Сценами».') }),
           h('li', { text: T('Значок ⚙ в доке — какие плитки и разделы показывать и за какими микрофонами следить.') })),
-        h('p', { class: 'small' }, h('b', { text: T('Streamlabs Desktop:') + ' ' }),
-          T('слева «Editor» → «Layout Editor» → перетащите элемент «Website» в свободное место, вставьте адрес ниже и нажмите «Save Changes». Битрейт и кадры в Streamlabs не показываются.')),
-        h('div', { class: 'field', style: 'margin:0' }, h('label', { text: T('Если адрес файла не открывается — используйте этот (тогда запускайте бота раньше OBS):') }),
-          copyField(su.dockUrl, T('Адрес скопирован'), h('a', { class: 'btn', href: '/stats/dock', target: '_blank', text: T('Открыть') }))))),
+        !isSl ? h('p', { class: 'small' }, h('b', { text: T('Streamlabs Desktop:') + ' ' }),
+          T('слева «Editor» → «Layout Editor» → перетащите элемент «Website» в свободное место, вставьте адрес ниже и нажмите «Save Changes».')) : null,
+        !isSl ? h('div', { class: 'field', style: 'margin:0' }, h('label', { text: T('Если адрес файла не открывается — используйте этот (тогда запускайте бота раньше OBS):') }),
+          copyField(su.dockUrl, T('Адрес скопирован'), h('a', { class: 'btn', href: '/stats/dock', target: '_blank', text: T('Открыть') }))) : null)),
     ]));
 
     // 3. Статистика на экране
@@ -3222,7 +3261,7 @@
       });
       return h('label', { class: 'check' }, cb, T(f[1]));
     }));
-    root.appendChild(srcCard('chart', T('Статистика на экране'), T('по желанию'), 'st-overlay', T('Зрители увидят выбранные показатели поверх стрима. Изменения применяются сразу — источник в OBS трогать не нужно.'), [
+    root.appendChild(srcCard('chart', T('Статистика на экране'), T('по желанию'), 'st-overlay', T('Зрители увидят выбранные показатели поверх стрима. Изменения применяются сразу — источник в {0} трогать не нужно.', [appShort()]), [
       h('div', { class: 'stats-overlay-preview' }, h('iframe', { src: '/stats/overlay?preview=1', title: T('Предпросмотр overlay статистики') })),
       howTo(T('Что показывать и как'), h('div', null, checks,
         h('div', { class: 'form-grid' },
@@ -3233,10 +3272,10 @@
       su.overlayLoader ? copyField(su.overlayLoader, T('Путь скопирован')) : copyField(su.overlayUrl, T('Адрес скопирован')),
       howTo(T('Как добавить'), h('div', null,
         h('ol', null,
-          h('li', { text: T('В OBS в нужной сцене: «+» в «Источниках» → «Браузер». Название: «Статистика».') }),
+          h('li', { text: isSl ? T('В Streamlabs Desktop в нужной сцене: «+» в «Источниках» → «Веб-источник» (Browser Source). Название: «Статистика».') : T('В OBS в нужной сцене: «+» в «Источниках» → «Браузер». Название: «Статистика».') }),
           h('li', { text: T('Поставьте галочку «Локальный файл» и выберите файл (путь можно вставить в строку «Имя файла»):') }),
           h('li', { text: T('Ширина 1920, высота 300 (для столбика — 400 × 800). Нажмите «ОК» и перетащите источник куда удобно.') })),
-        su.overlayLoader ? h('div', { class: 'field', style: 'margin:0' }, h('label', { text: T('Или адрес (URL) — тогда запускайте бота раньше OBS:') }), copyField(su.overlayUrl, T('Адрес скопирован'))) : null)),
+        su.overlayLoader ? h('div', { class: 'field', style: 'margin:0' }, h('label', { text: T('Или адрес (URL) — тогда запускайте бота раньше {0}:', [appShort()]) }), copyField(su.overlayUrl, T('Адрес скопирован'))) : null)),
     ]));
 
     // 4. Счётчики на экране
@@ -3244,7 +3283,7 @@
       h('span', null, T('Числа «Смерти», «Победы» и другие. Сами счётчики, их стиль и размер — в разделе '), goLink(T('«Стрим» → «Счётчики»'), 'stream', 'counters'), '.'), [
         su.counterLoader ? copyField(su.counterLoader, T('Путь скопирован')) : copyField(su.counterUrl, T('Адрес скопирован')),
         howTo(T('Как добавить'), h('ol', null,
-          h('li', { text: T('В OBS в нужной сцене: «+» в «Источниках» → «Браузер». Название: «Счётчики».') }),
+          h('li', { text: isSl ? T('В Streamlabs Desktop в нужной сцене: «+» в «Источниках» → «Веб-источник» (Browser Source). Название: «Счётчики».') : T('В OBS в нужной сцене: «+» в «Источниках» → «Браузер». Название: «Счётчики».') }),
           h('li', { text: T('Поставьте галочку «Локальный файл» и выберите файл (путь можно вставить в строку «Имя файла»):') }),
           h('li', { text: T('Ширина 600, высота 400. Нажмите «ОК» и перетащите источник куда удобно. Счётчики без галочки «на экране» видны только в доке.') }))),
       ]));
@@ -3252,24 +3291,34 @@
     // 5–6. Общий чат: док и экран (2.1.0)
     chatObsCards(su).forEach(function (c) { root.appendChild(c); });
 
-    // 7. Подключение к OBS (WebSocket)
-    root.appendChild(srcCard('layers', T('Подключение к OBS (WebSocket)'), isSl ? T('только OBS Studio') : T('для битрейта, кадров и точного времени'), 'st-ws',
-      T('Битрейт, разрешение, потери кадров и точное время эфира бот берёт прямо из OBS — через встроенный в OBS сервер WebSocket. Бот только читает данные и ничего в OBS не меняет.'),
-      isSl ? [h('p', { class: 'hint', style: 'margin:0', text: obsStateView().detail })] : [
-        h('div', { class: 'form-grid' },
-          obsPasswordField(su),
-          settingField(T('Порт (0 — как в OBS)'), 'obsWsPort', { type: 'number', min: 0, max: 65535 })),
-        howTo(T('Как включить'), h('ol', null,
-          h('li', { text: T('В OBS: меню «Сервис» → «Настройки сервера WebSocket».') }),
-          h('li', { text: T('Поставьте галочку «Включить сервер WebSocket» и нажмите «Применить».') }),
-          h('li', { text: su.obs.fileFound ? T('Пароль вводить не нужно — бот прочитает его из настроек OBS сам.') : T('Нажмите «Показать сведения о подключении», скопируйте пароль и вставьте выше.') }))),
-      ]));
+    // 7. Подключение к OBS / Streamlabs
+    root.appendChild(isSl
+      ? srcCard('layers', T('Подключение к Streamlabs Desktop'), T('для битрейта, кадров, действий и моментов'), 'st-ws',
+          T('Битрейт, разрешение, потери кадров, микрофоны, действия со сценами и буфер повтора бот получает из Streamlabs Desktop. На этом компьютере подключение работает автоматически по локальному каналу — токен нужен только при подключении через WebSocket.'), [
+            h('div', { class: 'form-grid' },
+              streamlabsTokenField(su),
+              settingField(T('Порт (0 — авто, обычно 59650)'), 'streamlabsWsPort', { type: 'number', min: 0, max: 65535 })),
+            howTo(T('Как включить (если автоподключение не сработало)'), h('ol', null,
+              h('li', { text: T('Откройте в Streamlabs Desktop: «Настройки» → «Удалённое управление» (Remote Control).') }),
+              h('li', { text: T('Нажмите на QR-код и выберите «Показать подробности» (Show Details).') }),
+              h('li', { text: T('Скопируйте API Token в поле выше и при необходимости укажите порт (по умолчанию 59650).') }))),
+          ])
+      : srcCard('layers', T('Подключение к OBS (WebSocket)'), T('для битрейта, кадров и точного времени'), 'st-ws',
+          T('Битрейт, разрешение, потери кадров и точное время эфира бот берёт прямо из OBS — через встроенный в OBS сервер WebSocket. Бот только читает данные и ничего в OBS не меняет.'), [
+            h('div', { class: 'form-grid' },
+              obsPasswordField(su),
+              settingField(T('Порт (0 — как в OBS)'), 'obsWsPort', { type: 'number', min: 0, max: 65535 })),
+            howTo(T('Как включить'), h('ol', null,
+              h('li', { text: T('В OBS: меню «Сервис» → «Настройки сервера WebSocket».') }),
+              h('li', { text: T('Поставьте галочку «Включить сервер WebSocket» и нажмите «Применить».') }),
+              h('li', { text: su.obs.fileFound ? T('Пароль вводить не нужно — бот прочитает его из настроек OBS сам.') : T('Нажмите «Показать сведения о подключении», скопируйте пароль и вставьте выше.') }))),
+          ]));
 
     // Программа для стрима
     root.appendChild(h('div', { class: 'card', style: 'margin-top:16px' }, h('h2', { text: T('Программа для стрима') }),
-      h('p', { class: 'hint', text: T('Overlay работает в обеих программах одинаково. Выбор влияет на кнопку запуска, резервную копию сцен и подсказки.') }),
+      h('p', { class: 'hint', text: T('Оповещения, статистика, действия со сценами и моменты работают в обеих программах. Выбор влияет на способ подключения, запуск, резервную копию сцен и подсказки.') }),
       h('div', { class: 'form-grid' },
-        isSl ? settingField(T('Путь к Streamlabs Desktop («Streamlabs OBS.exe»)'), 'streamlabsExePath', { hint: T('Оставьте пустым — бот сам найдёт программу в Program Files.') })
+        isSl ? settingField(T('Путь к Streamlabs Desktop («Streamlabs OBS.exe» / «Streamlabs Desktop.exe»)'), 'streamlabsExePath', { hint: T('Оставьте пустым — бот сам найдёт программу в Program Files.') })
           : settingField(T('Путь к OBS (obs64.exe)'), 'obsExePath'),
         isSl ? settingField(T('Папка настроек Streamlabs (slobs-client)'), 'streamlabsConfigDir')
           : settingField(T('Папка настроек OBS'), 'obsConfigDir')),

@@ -4,6 +4,8 @@ import type { ScopedLogger } from './logger.ts';
 import { HelixError, type HelixClient } from './twitch/helix.ts';
 import type { EventSubMessage } from './twitch/eventsub.ts';
 import { ObsClient, type ObsMic, type ObsSample, type ObsState, type ObsWsConfig } from './obs-ws.ts';
+import { StreamlabsClient, type StreamlabsConfig } from './streamlabs-rpc.ts';
+import type { StreamApp } from './stream-app.ts';
 
 /**
  * Статистика стрима для док-панели OBS и overlay на экране (1.5.0).
@@ -119,6 +121,7 @@ export interface StatsView {
   /** Последние итоги стримов (новые первыми, до двух — для сравнения). */
   summaries: StreamSummary[];
   obs: {
+    app: StreamApp;
     enabled: boolean;
     state: ObsState;
     message: string;
@@ -195,9 +198,12 @@ export interface StatsOptions {
   helix: () => HelixClient | null;
   user: () => { id: string; login: string } | null;
   hasScope: (s: string) => boolean;
-  /** Программа для стрима: к OBS WebSocket подключаемся только для OBS Studio. */
+  /** Программа для стрима: к OBS WebSocket подключаемся для OBS Studio, к Remote Control API — для Streamlabs Desktop. */
   useObs: () => boolean;
+  /** Активная программа для стрима (по умолчанию 'obs'). */
+  streamApp?: () => StreamApp;
   obsConfig: () => ObsWsConfig;
+  streamlabsConfig?: () => StreamlabsConfig;
   loadSession?: () => string | null;
   saveSession?: (json: string) => void;
   store?: StatsStore;
@@ -205,6 +211,7 @@ export interface StatsOptions {
   resumeMs?: number;
   obsPollMs?: number;
   obsHost?: string;
+  streamlabsHost?: string;
   /** Интервалы опроса Twitch (тесты). */
   intervals?: Partial<typeof DEFAULT_INTERVALS>;
   /** Сколько ждать после закрытия последнего экрана статистики, прежде чем остановить опрос. */
@@ -216,9 +223,64 @@ const HISTORY = 90; // точек битрейта (3 минуты при опр
 const WINDOW = 15;  // точек для «текущих» потерь кадров (~30 с)
 const FEED_MAX = 40;
 
+/** Общий фасад для OBS WebSocket и Streamlabs Remote Control: статистика, «Действия» и «Моменты» работают с ним одинаково. */
+export class StreamAppController extends EventEmitter {
+  private readonly obsClient: ObsClient;
+  private readonly slClient: StreamlabsClient;
+  private activeApp: StreamApp = 'obs';
+  private running = false;
+
+  constructor(opts: {
+    log: ScopedLogger;
+    obsConfig: () => ObsWsConfig;
+    streamlabsConfig: () => StreamlabsConfig;
+    pollMs?: number;
+    obsHost?: string;
+    streamlabsHost?: string;
+  }) {
+    super();
+    this.obsClient = new ObsClient({ log: opts.log, getConfig: opts.obsConfig, pollMs: opts.pollMs, host: opts.obsHost });
+    this.slClient = new StreamlabsClient({ log: opts.log, getConfig: opts.streamlabsConfig, pollMs: opts.pollMs, host: opts.streamlabsHost });
+    const forward = (app: StreamApp, c: EventEmitter) => {
+      c.on('state', (s: ObsState, m: string) => { if (this.activeApp === app) this.emit('state', s, m); });
+      c.on('sample', (s: ObsSample) => { if (this.activeApp === app) this.emit('sample', s); });
+      c.on('video', (v: unknown) => { if (this.activeApp === app) this.emit('video', v); });
+      c.on('stream', (on: boolean) => { if (this.activeApp === app) this.emit('stream', on); });
+      c.on('mics', (m: ObsMic[]) => { if (this.activeApp === app) this.emit('mics', m); });
+    };
+    forward('obs', this.obsClient);
+    forward('streamlabs', this.slClient);
+  }
+
+  private get cur(): ObsClient | StreamlabsClient { return this.activeApp === 'streamlabs' ? this.slClient : this.obsClient; }
+  get app(): StreamApp { return this.activeApp; }
+  get state(): ObsState { return this.cur.state; }
+  get message(): string { return this.cur.message; }
+  get version(): string { return this.cur.version; }
+  get video() { return this.cur.video; }
+  get mics(): ObsMic[] { return this.cur.mics; }
+
+  setApp(app: StreamApp): boolean {
+    if (this.activeApp === app) return false;
+    const prev = this.cur;
+    this.activeApp = app;
+    prev.stop();
+    if (this.running) this.cur.start();
+    this.emit('state', this.cur.state, this.cur.message);
+    return true;
+  }
+
+  start(): void { this.running = true; this.cur.start(); }
+  stop(): void { this.running = false; this.obsClient.stop(); this.slClient.stop(); }
+  restart(): void { if (!this.running) return; this.cur.restart(); }
+  request(requestType: string, requestData?: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>> {
+    return this.cur.request(requestType, requestData, timeoutMs);
+  }
+}
+
 export class StreamStats extends EventEmitter {
   private o: StatsOptions;
-  readonly obs: ObsClient;
+  readonly obs: StreamAppController;
   private iv: typeof DEFAULT_INTERVALS;
   private clients = 0;
   private active = false;
@@ -261,7 +323,15 @@ export class StreamStats extends EventEmitter {
       const saved = opts.loadSession?.();
       if (saved) { const s = JSON.parse(saved) as SessionState; if (typeof s.streamId === 'string') this.session = { ...emptySession(), ...s }; }
     } catch { /* повреждённая запись — начинаем заново */ }
-    this.obs = new ObsClient({ log: opts.log, getConfig: opts.obsConfig, pollMs: opts.obsPollMs, host: opts.obsHost });
+    this.obs = new StreamAppController({
+      log: opts.log,
+      obsConfig: opts.obsConfig,
+      streamlabsConfig: opts.streamlabsConfig ?? (() => ({ port: 0, token: '' })),
+      pollMs: opts.obsPollMs,
+      obsHost: opts.obsHost,
+      streamlabsHost: opts.streamlabsHost ?? opts.obsHost,
+    });
+    if (opts.streamApp) this.obs.setApp(opts.streamApp());
     this.obs.on('state', () => this.changed());
     this.obs.on('video', () => this.changed());
     this.obs.on('mics', () => this.changed());
@@ -313,16 +383,23 @@ export class StreamStats extends EventEmitter {
     this.tickTimer.unref();
   }
 
+  private currentApp(): StreamApp { return this.o.streamApp ? this.o.streamApp() : (this.o.useObs() ? 'obs' : 'streamlabs'); }
+
+  private obsEnabled(): boolean { return this.o.useObs() || (this.currentApp() === 'streamlabs' && Boolean(this.o.streamlabsConfig)); }
+
   private deactivate(): void {
     this.active = false;
     if (this.tickTimer) { clearInterval(this.tickTimer); this.tickTimer = null; }
-    if (!this.keep || !this.o.useObs()) this.obs.stop();
+    if (!this.keep || !this.obsEnabled()) this.obs.stop();
     this.samples = []; this.bitrate = [];
   }
 
-  /** Включить или выключить подключение к OBS (сменилась программа для стрима или настройки). */
+  /** Включить или выключить подключение к OBS / Streamlabs (сменилась программа для стрима или настройки). */
   syncObs(restart = false): void {
-    if ((this.active || this.keep) && this.o.useObs()) { this.obs.start(); if (restart) this.obs.restart(); } else this.obs.stop();
+    const app = this.currentApp();
+    const switched = this.obs.setApp(app);
+    if (switched) { this.samples = []; this.bitrate = []; this.obsStartedAt = null; this.obsTracks = 1; }
+    if ((this.active || this.keep) && this.obsEnabled()) { this.obs.start(); if (restart && !switched) this.obs.restart(); } else this.obs.stop();
     this.changed();
   }
 
@@ -665,12 +742,17 @@ export class StreamStats extends EventEmitter {
 
   private onSample(s: ObsSample): void {
     const prev = this.samples[this.samples.length - 1];
-    if (prev && (s.outputBytes < prev.outputBytes || s.streaming !== prev.streaming)) { this.samples = []; this.bitrate = []; }
+    if (prev && (s.streaming !== prev.streaming || (s.bitrateKbps === undefined && s.outputBytes < prev.outputBytes))) { this.samples = []; this.bitrate = []; }
     const last = this.samples[this.samples.length - 1];
-    if (last && s.streaming && s.at > last.at) {
-      const kbps = ((s.outputBytes - last.outputBytes) * 8) / (s.at - last.at);
-      this.bitrate.push(Math.max(0, Math.round(kbps)));
-      if (this.bitrate.length > HISTORY) this.bitrate.shift();
+    if (s.streaming) {
+      if (typeof s.bitrateKbps === 'number' && Number.isFinite(s.bitrateKbps)) {
+        this.bitrate.push(Math.max(0, Math.round(s.bitrateKbps)));
+        if (this.bitrate.length > HISTORY) this.bitrate.shift();
+      } else if (last && s.at > last.at) {
+        const kbps = ((s.outputBytes - last.outputBytes) * 8) / (s.at - last.at);
+        this.bitrate.push(Math.max(0, Math.round(kbps)));
+        if (this.bitrate.length > HISTORY) this.bitrate.shift();
+      }
     }
     if (!s.streaming) this.obsStartedAt = null;
     if (s.streaming) {
@@ -716,10 +798,12 @@ export class StreamStats extends EventEmitter {
   private health(): { health: Health | null; reason: string; droppedPct: number | null } {
     const s = this.samples[this.samples.length - 1];
     if (!s || !s.streaming) return { health: null, reason: '', droppedPct: null };
-    const droppedPct = s.outputTotalFrames > 0 ? (s.outputSkippedFrames / s.outputTotalFrames) * 100 : 0;
+    const droppedPct = typeof s.droppedPct === 'number' && Number.isFinite(s.droppedPct)
+      ? Math.max(0, s.droppedPct)
+      : (s.outputTotalFrames > 0 ? (s.outputSkippedFrames / s.outputTotalFrames) * 100 : 0);
     const first = this.samples[0];
     const dTotal = s.outputTotalFrames - first.outputTotalFrames;
-    const recentDrop = dTotal > 0 ? ((s.outputSkippedFrames - first.outputSkippedFrames) / dTotal) * 100 : 0;
+    const recentDrop = dTotal > 0 ? ((s.outputSkippedFrames - first.outputSkippedFrames) / dTotal) * 100 : (typeof s.droppedPct === 'number' ? droppedPct : 0);
     const dRender = s.renderTotalFrames - first.renderTotalFrames;
     const renderLag = dRender > 0 ? ((s.renderSkippedFrames - first.renderSkippedFrames) / dRender) * 100 : 0;
     const sorted = [...this.bitrate].sort((a, b) => a - b);
@@ -777,7 +861,8 @@ export class StreamStats extends EventEmitter {
       feed: this.feed.slice(0, 20),
       summaries: this.summariesCache,
       obs: {
-        enabled: this.o.useObs(),
+        app: this.currentApp(),
+        enabled: this.obsEnabled(),
         state: this.obs.state,
         message: this.obs.message,
         streaming: obsStreaming,
