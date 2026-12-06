@@ -46,7 +46,16 @@ export class DpapiStore implements SecureStore {
     const enc = await runPowerShell(PROTECT, Buffer.from(plain, 'utf8').toString('base64'));
     const tmp = this.file + '.tmp';
     fs.writeFileSync(tmp, enc, { mode: 0o600 });
-    fs.renameSync(tmp, this.file);
+    for (let i = 0; i < 4; i++) {
+      try { fs.renameSync(tmp, this.file); return; } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') throw e;
+        await new Promise((r) => setTimeout(r, 80 * (i + 1)));
+      }
+    }
+    // Если антивирус удерживает переименование, пишем напрямую, чтобы не потерять одноразовый refresh token.
+    fs.writeFileSync(this.file, enc, { mode: 0o600 });
+    try { fs.unlinkSync(tmp); } catch { /* */ }
   }
 
   async clear(): Promise<void> {

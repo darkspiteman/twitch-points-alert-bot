@@ -150,3 +150,45 @@ test('токены не попадают в логи', () => {
   lg.child('x').info('access_token=supersecret-access-token-value');
   assert.ok(!lines[0].includes('supersecret'));
 });
+
+test('Twitch вернул missing client secret при обновлении → понятная подсказка про Public', async () => {
+  const t = standardTwitch();
+  t.on('POST', '/oauth2/token', () => json(400, { status: 400, message: 'missing client secret' }));
+  const { auth, store } = makeAuth(t);
+  auth.setTokensForTest(tokens({ expiresAt: Date.now() + 1000 }));
+  store.value = 'saved';
+  await assert.rejects(auth.getAccessToken(), /confidential client/);
+  assert.equal(auth.state.status, 'logged_out');
+  assert.match(auth.state.message, /Confidential/);
+  assert.match(auth.state.message, /Public/);
+  assert.equal(store.value, null);
+  auth.dispose();
+});
+
+test('Helix: два одновременных 401 со старым токеном (второй приходит позже) → только один refresh', async () => {
+  const t = standardTwitch();
+  let releaseSecond!: () => void;
+  const secondHold = new Promise<void>((r) => { releaseSecond = r; });
+  let oldCalls = 0;
+  t.on('GET', '/channel_points/custom_rewards', async (_u, init) => {
+    const authz = (init.headers as Record<string, string>).Authorization;
+    if (authz === 'Bearer old-access') {
+      oldCalls++;
+      if (oldCalls === 2) await secondHold;
+      return json(401, { message: 'Invalid OAuth token' });
+    }
+    return json(200, { data: [{ id: 'r1', title: 'A' }] });
+  });
+  const { auth } = makeAuth(t);
+  auth.setTokensForTest(tokens());
+  const helix = new HelixClient(auth, log, { fetchFn: t.fetch as typeof fetch, base: 'https://api.test/helix' });
+  const p1 = helix.getCustomRewards('1001');
+  const p2 = helix.getCustomRewards('1001');
+  const r1 = await p1;
+  releaseSecond();
+  const r2 = await p2;
+  assert.equal(r1.length, 1);
+  assert.equal(r2.length, 1);
+  assert.equal(t.count('POST', '/oauth2/token'), 1, 'повторный refresh для уже заменённого токена не нужен');
+  auth.dispose();
+});

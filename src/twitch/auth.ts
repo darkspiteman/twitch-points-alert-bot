@@ -146,10 +146,11 @@ export class TwitchAuth extends EventEmitter {
   /** GET /oauth2/validate: проверка токена, получение user id и scopes. */
   async validate(): Promise<void> {
     if (!this.tokens) return;
-    const res = await this.fetchFn(`${this.idBase}/oauth2/validate`, { headers: { Authorization: `OAuth ${this.tokens.accessToken}` } });
+    const used = this.tokens.accessToken;
+    const res = await this.fetchFn(`${this.idBase}/oauth2/validate`, { headers: { Authorization: `OAuth ${used}` } });
     if (res.status === 401) {
       this.opts.log.info('Токен недействителен, обновляю');
-      await this.refresh();
+      await this.refresh(used);
       return this.validate();
     }
     if (!res.ok) throw new Error(`validate: HTTP ${res.status}`);
@@ -168,7 +169,10 @@ export class TwitchAuth extends EventEmitter {
   }
 
   /** Обновление токена. Refresh token одноразовый — новый сохраняется сразу. */
-  refresh(): Promise<TokenSet> {
+  refresh(failedAccessToken?: string): Promise<TokenSet> {
+    if (failedAccessToken && this.tokens && this.tokens.accessToken !== failedAccessToken) {
+      return Promise.resolve(this.tokens);
+    }
     if (this.refreshing) return this.refreshing;
     this.refreshing = this.doRefresh().finally(() => { this.refreshing = null; });
     return this.refreshing;
@@ -185,19 +189,28 @@ export class TwitchAuth extends EventEmitter {
     }
     if (res.status === 400 || res.status === 401) {
       const text = await res.text().catch(() => '');
+      const confidential = /missing client secret|client_secret|invalid client/i.test(text);
       this.opts.log.warn(`Refresh token отклонён Twitch (HTTP ${res.status}): ${text.slice(0, 200)}`);
       this.tokens = null;
       await this.opts.store.clear().catch(() => {});
       this.stopTimers();
-      this.setState({ status: 'logged_out', message: 'Срок входа истёк или доступ отозван — войдите в Twitch снова' });
+      const msg = confidential
+        ? 'Приложение Twitch создано с типом «Конфиденциальный» (Confidential) — из-за этого вход сбрасывается каждые 3–4 часа. Откройте dev.twitch.tv/console → Управление → переключите Тип клиента на «Общедоступный» (Public), сохраните и войдите снова.'
+        : 'Срок входа истёк или доступ отозван — войдите в Twitch снова';
+      this.setState({ status: 'logged_out', message: msg });
       this.emit('logged_out', 'expired');
-      throw new AuthError('refresh rejected', true);
+      throw new AuthError(confidential ? 'confidential client' : 'refresh rejected', true);
     }
     if (!res.ok) throw new Error(`Twitch вернул ошибку при обновлении токена: HTTP ${res.status}`);
-    const j = (await res.json()) as { access_token: string; refresh_token: string; expires_in: number; scope?: string[] };
-    registerSecret(j.access_token); registerSecret(j.refresh_token);
-    this.tokens = { ...this.tokens, accessToken: j.access_token, refreshToken: j.refresh_token, expiresAt: this.now() + j.expires_in * 1000, scopes: j.scope ?? this.tokens.scopes };
-    await this.persist();
+    const j = (await res.json()) as { access_token: string; refresh_token?: string; expires_in: number; scope?: string[] };
+    const nextRefresh = j.refresh_token || this.tokens.refreshToken;
+    registerSecret(j.access_token); registerSecret(nextRefresh);
+    this.tokens = { ...this.tokens, accessToken: j.access_token, refreshToken: nextRefresh, expiresAt: this.now() + j.expires_in * 1000, scopes: j.scope ?? this.tokens.scopes };
+    try {
+      await this.persist();
+    } catch (e) {
+      this.opts.log.error('Не удалось сохранить обновлённый токен Twitch на диск (повторю позже)', e);
+    }
     this.opts.log.info('Токен Twitch обновлён');
     this.setOk();
     this.emit('refreshed');

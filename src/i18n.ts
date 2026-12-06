@@ -477,6 +477,7 @@ const EN: Array<[string, string]> = [
   ['Недостаточно прав ({m}). Нажмите «Войти через Twitch» ещё раз.', 'Not enough permissions ({m}). Click “Sign in with Twitch” again.'],
   ['Нет связи с Twitch при обновлении токена: {e}', 'Can’t reach Twitch while refreshing the token: {e}'],
   ['Срок входа истёк или доступ отозван — войдите в Twitch снова', 'The sign-in expired or access was revoked — sign in to Twitch again'],
+  ['Приложение Twitch создано с типом «Конфиденциальный» (Confidential) — из-за этого вход сбрасывается каждые 3–4 часа. Откройте dev.twitch.tv/console → Управление → переключите Тип клиента на «Общедоступный» (Public), сохраните и войдите снова.', 'Your Twitch app is set to “Confidential” — this causes sign-in to reset every 3–4 hours. Open dev.twitch.tv/console → Manage → switch Client Type to “Public”, save, and sign in again.'],
   ['Twitch вернул ошибку при обновлении токена: HTTP {s}', 'Twitch returned an error while refreshing the token: HTTP {s}'],
   ['Сначала укажите Client ID в настройках', 'Enter the Client ID in Settings first'],
   ['Проверьте Client ID.', 'Check the Client ID.'],

@@ -78,7 +78,7 @@ export class HelixClient {
     }
     if (res.status === 401 && attempt === 0) {
       this.log.info(`Helix ${method} ${path}: 401, обновляю токен и повторяю`);
-      await this.auth.refresh();
+      await this.auth.refresh(token);
       return this.request<T>(method, path, query, body, 1);
     }
     if (res.status === 429 && attempt < 3) {

@@ -1,5 +1,17 @@
 [
   {
+    "version": "2.6.1",
+    "date": "2026-12-06",
+    "changes": [
+      "Повышена надёжность автопродления входа в Twitch каждые 3–4 часа: убрано лишнее повторное обновление токена при одновременных запросах к API и добавлена защита сохранения токена на диск от кратковременной блокировки антивирусом.",
+      "Добавлена понятная подсказка, если приложение Twitch на dev.twitch.tv создано с типом «Конфиденциальный» (Confidential) вместо «Общедоступный» (Public) — именно из-за этого вход сбрасывается каждые 3–4 часа."
+    ],
+    "changes_en": [
+      "Improved automatic Twitch token refresh reliability every 3–4 hours: prevented duplicate token refreshes on concurrent API requests and hardened token file writes against brief antivirus locks.",
+      "Added a clear hint if the Twitch app on dev.twitch.tv was created as “Confidential” instead of “Public”, which causes sign-in to reset every 3–4 hours."
+    ]
+  },
+  {
     "version": "2.6.0",
     "date": "2026-12-05",
     "changes": [
