@@ -85,7 +85,7 @@ async function installRuntime(): Promise<string> {
     try { fs.renameSync(staged, final); }
     catch (e) { if (fs.existsSync(previous)) fs.renameSync(previous, final); throw e; }
     return path.join(final, 'python.exe');
-  } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+  } finally { try { fs.rmSync(scratch, { recursive: true, force: true }); } catch { /* locked old file on Windows */ } }
 }
 
 async function install() {
@@ -94,10 +94,12 @@ async function install() {
   // Both editions share the runtime. Windows releases this SQLite lock even after a crash.
   const lock = new DatabaseSync(path.join(root, 'installation.sqlite'));
   try {
+    const lockDeadline = Date.now() + 600_000;
     for (;;) {
       try { lock.exec('BEGIN IMMEDIATE'); break; }
       catch (e) {
         if ((e as { errcode?: number }).errcode !== 5) throw e;
+        if (Date.now() >= lockDeadline) throw new Error('Timed out waiting for another translation installation');
         stage('waiting');
         await delay(1000);
       }

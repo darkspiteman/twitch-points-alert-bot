@@ -66,7 +66,7 @@
     'Путь к Streamlabs Desktop («Streamlabs OBS.exe» / «Streamlabs Desktop.exe»)': 'Path to Streamlabs Desktop (“Streamlabs OBS.exe” / “Streamlabs Desktop.exe”)',
     'Ход установки': 'Installation progress',
     'Переводить входящие сообщения на язык панели': 'Translate incoming messages into the panel language',
-    'Twitch и YouTube: бот публикует перевод в исходном чате. Kick и VK: перевод виден только в доке и на телефоне.': 'Twitch and YouTube: the bot posts translations in the original chat. Kick and VK: translations appear only in the dock and on the phone.',
+    'Переводы появляются в доке и на телефоне для всех включённых площадок; для Twitch и YouTube бот также публикует перевод в исходном чате.': 'Translations appear in the dock and on the phone for all enabled platforms; for Twitch and YouTube the bot also posts the translation to the original chat.',
     // ---- публичная версия: переход с TriggerFyre ----
     'Переход с TriggerFyre': 'Switching from TriggerFyre',
     'Полная инструкция с таблицей настроек: ': 'Full guide with a settings table: ',

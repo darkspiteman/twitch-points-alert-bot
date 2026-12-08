@@ -3017,7 +3017,7 @@
       h('p', { class: 'muted small', id: 'translator-status', role: 'status' }),
       h('progress', { id: 'translator-progress', hidden: true, 'aria-label': T('Ход установки') }),
       h('button', { id: 'translator-install', class: 'small primary', disabled: true, onclick: function () { loadTranslator(true); } }),
-      settingField(T('Переводить входящие сообщения на язык панели'), 'chatAutoTranslate', { type: 'check', hint: T('Twitch и YouTube: бот публикует перевод в исходном чате. Kick и VK: перевод виден только в доке и на телефоне.') })));
+      settingField(T('Переводить входящие сообщения на язык панели'), 'chatAutoTranslate', { type: 'check', hint: T('Переводы появляются в доке и на телефоне для всех включённых площадок; для Twitch и YouTube бот также публикует перевод в исходном чате.') })));
     showTranslator();
     loadTranslator(false);
 

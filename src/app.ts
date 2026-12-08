@@ -1,5 +1,6 @@
-import { IncomingTranslations, translateDraft } from './chat-translation.ts';
-import { translateLocal } from './local-translate.ts';
+import { IncomingTranslations, checkSafeTranslation, translateDraft } from './chat-translation.ts';
+import { stopLocalTranslator, translateLocal } from './local-translate.ts';
+import { TranslationInstaller } from './translation-installer.ts';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -113,6 +114,7 @@ export class App extends EventEmitter {
   readonly log: ScopedLogger;
   readonly auth: TwitchAuth;
   readonly helix: HelixClient;
+  readonly translationInstaller: TranslationInstaller;
   readonly eventsub: EventSubClient;
   readonly queue: PlaybackQueue;
   readonly media: MediaLibrary;
@@ -166,6 +168,7 @@ export class App extends EventEmitter {
       optionalScopes: () => [...STATS_SCOPES, ...CHAT_SCOPES, SCOPE_CLIPS],
     });
     this.helix = new HelixClient(this.auth, opts.logger.child('helix'), { fetchFn: opts.fetchFn, base: opts.helixBase });
+    this.translationInstaller = new TranslationInstaller((message) => this.log.warn(message));
     this.media = new MediaLibrary(this.db, opts.paths.mediaDir);
 
     this.hub = new Hub(opts.logger.child('hub'), () => {
@@ -742,25 +745,52 @@ ${summaryText(last, this.lang)}` : head);
   /** Язык панели и служебных сообщений (из настроек; не выбран — русский). */
   get lang(): Lang { return effectiveLang(this.db.getSettings().language); }
 
+  private translatePostRecent = new Map<string, number>();
+
   readonly incomingTranslations = new IncomingTranslations({
     target: m => {
       const s = this.db.getSettings();
       if (!s.chatAutoTranslate) return;
       const enabled = { twitch: s.chatTwitch, youtube: s.chatYoutube, kick: s.chatKick, vk: s.chatVk };
       if (!enabled[m.platform]) return;
-      if (m.platform === 'twitch' && m.userId === this.auth.user?.id) return;
-      if (m.platform === 'youtube' && m.userId === this.youtubeAuth.channelId) return;
-      if ((m.platform === 'kick' || m.platform === 'vk') && m.user.toLowerCase() === (m.platform === 'kick' ? s.kickChannel : s.vkChannel).toLowerCase()) return;
       return this.lang;
     },
+    isIgnored: m => {
+      if (KNOWN_BOTS.has(m.user.toLowerCase())) return true;
+      const s = this.db.getSettings();
+      if (m.platform === 'twitch' && m.userId === this.auth.user?.id) return true;
+      if (m.platform === 'youtube' && m.userId === this.youtubeAuth.channelId) return true;
+      if ((m.platform === 'kick' || m.platform === 'vk') && m.user.toLowerCase() === (m.platform === 'kick' ? s.kickChannel : s.vkChannel).toLowerCase()) return true;
+      return false;
+    },
     exists: m => this.chat.list().includes(m),
+    moderate: text => checkSafeTranslation(text, { extraWords: this.db.getSettings().ttsBannedWords, blockLinks: true }),
     translate: (text, from, to) => (this.opts.chatTranslate ?? translateLocal)(text, from, to),
-    deliver: async (m, text) => {
-      if (m.platform === 'kick' || m.platform === 'vk') {
-        m.translation = text;
-        this.hub.broadcastChat(kind => kind === 'dock' ? { type: 'chat-translation', platform: m.platform, id: m.id, text } : null);
-      } else {
-        const { results } = await this.sendChat(text, { twitch: m.platform === 'twitch', youtube: m.platform === 'youtube' });
+    deliver: async (m, body, meta) => {
+      if (meta.blocked) {
+        const notice = meta.target === 'en' ? '[Translation hidden by filter]' : '[Перевод скрыт фильтром]';
+        m.translation = notice;
+        this.hub.broadcastChat(kind => kind === 'dock' ? { type: 'chat-translation', platform: m.platform, id: m.id, text: notice } : null);
+        this.log.warn(`Chat translation blocked (${meta.reason ?? 'filter'}) for ${m.platform}:${m.user}`);
+        return;
+      }
+      const dockLabel = meta.target === 'en' ? '[EN translation] ' : '[RU перевод] ';
+      const dockText = dockLabel + body;
+      m.translation = dockText;
+      this.hub.broadcastChat(kind => kind === 'dock' ? { type: 'chat-translation', platform: m.platform, id: m.id, text: dockText } : null);
+      if (m.platform === 'twitch' || m.platform === 'youtube') {
+        const pubLabel = m.platform === 'twitch'
+          ? (meta.target === 'en' ? `[EN · @${m.user}] ` : `[RU · @${m.user}] `)
+          : dockLabel;
+        const limit = m.platform === 'youtube' ? 200 : 500;
+        const pubChars = [...(pubLabel + body)];
+        const pubText = pubChars.length > limit ? pubChars.slice(0, limit - 1).join('') + '…' : pubChars.join('');
+        const now = Date.now();
+        for (const [k, ts] of this.translatePostRecent) if (now - ts >= 31_000) this.translatePostRecent.delete(k);
+        const dupKey = `${m.platform}:${pubText}`;
+        if (this.translatePostRecent.has(dupKey)) return;
+        this.translatePostRecent.set(dupKey, now);
+        const { results } = await this.sendChat(pubText, { twitch: m.platform === 'twitch', youtube: m.platform === 'youtube' });
         for (const result of results) if (!result.ok) this.log.warn(result.error || 'Chat translation delivery failed');
       }
     },
@@ -1200,6 +1230,8 @@ ${summaryText(last, this.lang)}` : head);
 
   async stop(): Promise<void> {
     this.incomingTranslations.invalidate();
+    this.translationInstaller.stop();
+    stopLocalTranslator();
     this.stopping = true;
     this.moments.stop();
     this.ffmpeg.removeAllListeners('status');

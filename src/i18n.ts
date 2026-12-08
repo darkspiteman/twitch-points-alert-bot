@@ -30,6 +30,7 @@ const EN: Array<[string, string]> = [
   ['Введите черновик на русском или английском до 500 символов.', 'Enter a Russian or English draft (up to 500 characters).'],
   ['Перевод пуст или слишком длинный.', 'Translation is empty or too long.'],
   ['[RU перевод] ', '[RU translation] '],
+  ['[Перевод скрыт фильтром]', '[Translation hidden by filter]'],
   ['Телефон', 'Phone'],
   ['Телефон стримера', 'Streamer phone'],
   ['Нет такого метода', 'No such method'],

@@ -1,5 +1,21 @@
 [
   {
+    "version": "2.6.2",
+    "date": "2026-12-08",
+    "changes": [
+      "Ускорен и исправлен автопереводчик чата при сообщениях подряд: переводчик теперь держит один фоновый процесс Python вместо перезапуска и перечитывания модели на каждое сообщение (ускорение в 10–30 раз) и ставит сообщения в очередь вместо отбрасывания сверх двух одновременных.",
+      "Переводы сообщений Twitch и YouTube теперь всегда показываются в доке (OBS Studio / Streamlabs Desktop) и на телефоне; в чат Twitch перевод отправляется с @ником зрителя и защитой от 30-секундных дубликатов.",
+      "Улучшено определение языка на коротких и разговорных фразах чата (сокращения, смешанный русский с названиями игр, буквы с диакритикой), повышен минутный лимит и исправлены ложные срабатывания фильтра ссылок на точках без пробела («Hello.How», «Привет.Как»).",
+      "Добавлена защита от запрещённых слов и ссылок на выходе автоперевода: такой перевод скрывается в доке и не отправляется в общий чат Twitch или YouTube."
+    ],
+    "changes_en": [
+      "Accelerated and fixed chat auto-translation on consecutive messages: the translator now keeps one persistent background Python worker instead of restarting and reloading the model per message (10–30x faster) and queues incoming messages instead of dropping anything beyond two concurrent jobs.",
+      "Twitch and YouTube translations now always appear in the dock (OBS Studio / Streamlabs Desktop) and on the phone; Twitch chat posts now include the viewer’s @name and a 30-second duplicate-message guard.",
+      "Improved language detection on short and colloquial chat phrases (contractions, mixed Russian with game titles, accented loanwords), raised the per-minute limit and fixed link-filter false positives on dots without spaces (e.g. “Hello.How”).",
+      "Added a prohibited-words and link safety filter on auto-translation output: flagged translations are hidden in the dock and never posted to public Twitch or YouTube chat."
+    ]
+  },
+  {
     "version": "2.6.1",
     "date": "2026-12-06",
     "changes": [

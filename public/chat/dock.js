@@ -201,7 +201,9 @@
     translation: function (m) {
       var rows = list.querySelectorAll('.msg');
       for (var row of rows) if (row.dataset.id === m.platform + ':' + m.id) {
-        row.appendChild(el('div', 'translation', m.text));
+        var existing = row.querySelector('.translation');
+        if (existing) existing.textContent = m.text;
+        else row.appendChild(el('div', 'translation', m.text));
         if (follow) toBottom();
         break;
       }

@@ -55,7 +55,7 @@ def install_models():
             except (OSError, RuntimeError, ValueError):
                 pass
         target.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=ROOT, prefix="install-model-") as temp:
+        with tempfile.TemporaryDirectory(dir=ROOT, prefix="install-model-", ignore_cleanup_errors=True) as temp:
             archive = Path(temp) / "download.zip"
             url = f"https://data.argosopentech.com/argospm/v1/translate-{pair}-1_9.argosmodel"
             size, expected_hash = ARCHIVES[pair]
@@ -100,11 +100,24 @@ def install_models():
                 raise
 
 
+_CACHE = {}
+
+
+def _get_pair(directory):
+    key = str(directory)
+    pair = _CACHE.get(key)
+    if pair is None:
+        import ctranslate2
+        import sentencepiece
+        tokenizer = sentencepiece.SentencePieceProcessor(model_file=str(directory / "sentencepiece.model"))
+        translator = ctranslate2.Translator(str(directory / "model"), device="cpu", intra_threads=2)
+        pair = (tokenizer, translator)
+        _CACHE[key] = pair
+    return pair
+
+
 def translate_text(directory, text):
-    import ctranslate2
-    import sentencepiece
-    tokenizer = sentencepiece.SentencePieceProcessor(model_file=str(directory / "sentencepiece.model"))
-    translator = ctranslate2.Translator(str(directory / "model"), device="cpu", intra_threads=2)
+    tokenizer, translator = _get_pair(directory)
     lines = text.splitlines()
     result = []
     for line in lines:
@@ -116,6 +129,27 @@ def translate_text(directory, text):
         predictions = translator.translate_batch(batches, beam_size=2, max_decoding_length=420)
         result.append(" ".join(tokenizer.decode(item.hypotheses[0]) for item in predictions))
     return "\n".join(result)
+
+
+def serve():
+    for raw in sys.stdin.buffer:
+        line = raw.decode("utf-8", errors="replace").strip()
+        if not line:
+            continue
+        req_id = None
+        try:
+            req = json.loads(line)
+            req_id = req.get("id")
+            pair = req.get("pair")
+            text = req.get("text")
+            if pair not in PAIRS or not isinstance(text, str) or len(text) > 10000:
+                raise ValueError("Invalid translation request")
+            translated = translate_text(model_dir(pair), text)
+            resp = {"id": req_id, "text": translated}
+        except Exception as exc:
+            resp = {"id": req_id, "error": str(exc)}
+        sys.stdout.buffer.write((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+        sys.stdout.buffer.flush()
 
 
 if __name__ == "__main__":
@@ -137,8 +171,10 @@ if __name__ == "__main__":
     elif sys.argv[1:] == ["check"]:
         for pair in PAIRS:
             check_model(model_dir(pair), pair)
+    elif sys.argv[1:] == ["serve"]:
+        serve()
     elif len(sys.argv) == 2 and sys.argv[1] in PAIRS:
         result = translate_text(model_dir(sys.argv[1]), sys.stdin.buffer.read().decode("utf-8"))
         sys.stdout.buffer.write(result.encode("utf-8"))
     else:
-        sys.exit("Usage: python local-translate.py install | deps | models | check | ru_en | en_ru")
+        sys.exit("Usage: python local-translate.py install | deps | models | check | serve | ru_en | en_ru")
