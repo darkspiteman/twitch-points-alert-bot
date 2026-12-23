@@ -128,6 +128,10 @@ export class VkLiveChat {
       this.delay = Math.min(60000, this.delay * 2);
       this.update('error', error instanceof Error ? error.message : 'Ошибка подключения VK');
     }
-    if (!request.signal.aborted) this.timer = setTimeout(() => void this.poll(channel), this.delay);
+    if (this.active && !request.signal.aborted) {
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => void this.poll(channel), this.delay);
+      this.timer.unref();
+    }
   }
 }

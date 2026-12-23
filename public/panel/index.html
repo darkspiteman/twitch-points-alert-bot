@@ -51,47 +51,64 @@
   <symbol id="i-lightbulb" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3.5L10.5 13.5M21 3.5l-6.5 17-4-7-7-4z"/></symbol>
   <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9.5h8M8 12.5h5"/></symbol>
+  <symbol id="i-dice" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 8.5h.01M15.5 8.5h.01M12 12h.01M8.5 15.5h.01M15.5 15.5h.01"/></symbol>
   <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></symbol>
   <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12.2L19.5 4M16 7.5l2.5 2.5M14 9.5l1.8 1.8"/></symbol>
+  <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16M15.5 9.5L13 12l2.5 2.5"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8.5a6 6 0 1 0-12 0c0 7-3 8.5-3 8.5h18s-3-1.5-3-8.5"/><path d="M13.7 20.5a2 2 0 0 1-3.4 0"/></symbol>
+  <symbol id="i-trophy" viewBox="0 0 24 24"><path d="M7 4h10v5a5 5 0 0 1-10 0V4z"/><path d="M7 6H4v2a3 3 0 0 0 3 3M17 6h3v2a3 3 0 0 1-3 3M12 14v4M8 20h8"/></symbol>
 </svg>
-<div class="layout">
+<div class="layout" id="app-layout">
   <aside class="sidebar">
     <div class="brand">
       <div class="brand-mark"><svg viewBox="0 0 64 64" aria-hidden="true"><use href="#i-star"/></svg></div>
-      <div><div class="brand-name">Alert Bot</div><div class="brand-sub" data-nav="sub">оповещения о наградах</div></div>
+      <div class="brand-meta"><div class="brand-name">Alert Bot</div><div class="brand-sub" data-nav="sub">оповещения о наградах</div></div>
+      <button type="button" class="collapse-btn" id="btn-collapse" title="Свернуть меню" aria-label="Свернуть меню"><svg class="ic" aria-hidden="true"><use href="#i-sidebar"/></svg></button>
     </div>
+    <button type="button" class="live-pill-btn offline" id="side-live-pill">
+      <span class="live-dot"></span>
+      <span class="live-pill-txt"><span id="side-live-label">ОФЛАЙН</span><span class="live-pill-v" id="side-live-viewers"></span></span>
+    </button>
+    <button type="button" class="cmdk-trigger" id="btn-cmdk">
+      <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
+      <span data-nav="search">Поиск…</span>
+      <b class="kbd">Ctrl+K</b>
+    </button>
     <nav>
       <div class="nav-group">
         <div class="nav-title" data-nav="g-live">Во время стрима</div>
-        <a href="#pult" data-page="pult"><svg class="ic" aria-hidden="true"><use href="#i-pult"/></svg><span data-nav="pult">Пульт</span><b class="nav-badge" id="nav-held" hidden></b></a>
+        <a href="#pult" data-page="pult"><svg class="ic" aria-hidden="true"><use href="#i-pult"/></svg><span data-nav="pult">Эфир</span><b class="nav-badge" id="nav-held" hidden></b></a>
         <a href="#stream" data-page="stream"><svg class="ic" aria-hidden="true"><use href="#i-pulse"/></svg><span data-nav="stream">Стрим</span></a>
         <a href="#chat" data-page="chat"><svg class="ic" aria-hidden="true"><use href="#i-chat"/></svg><span data-nav="chat">Чат</span></a>
       </div>
       <div class="nav-group">
         <div class="nav-title" data-nav="g-content">Контент</div>
-        <a href="#rewards" data-page="rewards"><svg class="ic" aria-hidden="true"><use href="#i-gift"/></svg><span data-nav="rewards">Награды</span></a>
+        <a href="#alerts" data-page="alerts"><svg class="ic" aria-hidden="true"><use href="#i-bell"/></svg><span data-nav="alerts">Оповещения</span></a>
         <a href="#media" data-page="media"><svg class="ic" aria-hidden="true"><use href="#i-media"/></svg><span data-nav="media">Медиатека</span></a>
-        <a href="#voice" data-page="voice"><svg class="ic" aria-hidden="true"><use href="#i-voice"/></svg><span data-nav="voice">Озвучка</span></a>
-      </div>
-      <div class="nav-group">
-        <div class="nav-title" data-nav="g-connect">Подключение</div>
         <a href="#actions" data-page="actions"><svg class="ic" aria-hidden="true"><use href="#i-bolt"/></svg><span data-nav="actions">Действия</span></a>
         <a href="#moments" data-page="moments"><svg class="ic" aria-hidden="true"><use href="#i-video"/></svg><span data-nav="moments">Моменты</span></a>
-        <a href="#remote" data-page="remote"><svg class="ic" aria-hidden="true"><use href="#i-phone"/></svg><span data-nav="remote">Пульт с телефона</span></a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-title" data-nav="g-connect">Подключения</div>
         <a href="#obs" data-page="obs"><svg class="ic" aria-hidden="true"><use href="#i-plug"/></svg><span data-nav="obs">OBS / Streamlabs</span></a>
+        <a href="#remote" data-page="remote"><svg class="ic" aria-hidden="true"><use href="#i-phone"/></svg><span data-nav="remote">Пульт с телефона</span></a>
       </div>
       <div class="nav-group">
         <div class="nav-title" data-nav="g-system">Система</div>
+        <a href="#modules" data-page="modules"><svg class="ic" aria-hidden="true"><use href="#i-layers"/></svg><span data-nav="modules">Модули</span></a>
         <a href="#settings" data-page="settings"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg><span data-nav="settings">Настройки</span></a>
         <a href="#log" data-page="log"><svg class="ic" aria-hidden="true"><use href="#i-list"/></svg><span data-nav="log">Журнал</span></a>
         <a href="#help" data-page="help"><svg class="ic" aria-hidden="true"><use href="#i-help"/></svg><span data-nav="help">Помощь</span></a>
-        <a href="#support" data-page="support" class="nav-support"><svg class="ic" aria-hidden="true"><use href="#i-heart"/></svg><span data-nav="support">Поддержать автора</span></a>
       </div>
     </nav>
     <div class="side-foot">
       <div class="nav-title" data-nav="g-conn">Подключения</div>
       <div id="side-status"></div>
-      <div class="side-row"><div class="tabs" id="lang-switch" role="group" aria-label="Language / Язык"></div><span class="ver" id="side-ver"></span></div>
+      <div class="side-row">
+        <div class="tabs" id="lang-switch" role="group" aria-label="Language / Язык"></div>
+        <a href="#support" data-page="support" class="side-support" title="Поддержать автора" aria-label="Поддержать автора"><svg class="ic" aria-hidden="true"><use href="#i-heart"/></svg></a>
+        <span class="ver" id="side-ver"></span>
+      </div>
     </div>
   </aside>
   <main id="main">
@@ -100,22 +117,28 @@
     <section id="page-pult" class="page"></section>
     <section id="page-stream" class="page" hidden></section>
     <section id="page-chat" class="page" hidden></section>
+    <section id="page-alerts" class="page" hidden></section>
     <section id="page-rewards" class="page" hidden></section>
+    <section id="page-events" class="page" hidden></section>
     <section id="page-media" class="page" hidden></section>
     <section id="page-voice" class="page" hidden></section>
     <section id="page-actions" class="page" hidden></section>
     <section id="page-moments" class="page" hidden></section>
-    <section id="page-remote" class="page" hidden></section>
     <section id="page-obs" class="page" hidden></section>
+    <section id="page-remote" class="page" hidden></section>
+    <section id="page-modules" class="page" hidden></section>
     <section id="page-settings" class="page" hidden></section>
     <section id="page-log" class="page" hidden></section>
     <section id="page-help" class="page" hidden></section>
     <section id="page-support" class="page" hidden></section>
   </main>
 </div>
-<div id="toasts"></div>
-<script src="/panel/i18n.js"></script>
+<div id="cmdk-modal" class="modal-back" hidden></div>
+<div id="toasts" aria-live="polite" role="status"></div>
 <script src="/panel/vendor/qrcodegen.js"></script>
+<script src="/panel/i18n.js"></script>
+<script src="/panel/charts.js"></script>
+<script src="/panel/studio.js"></script>
 <script src="/panel/app.js"></script>
 </body>
 </html>

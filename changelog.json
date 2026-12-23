@@ -1,5 +1,23 @@
 [
   {
+    "version": "3.0.0",
+    "date": "2026-12-23",
+    "changes": [
+      "Новый дизайн панели управления: 4 цветовые палитры (включая «Неон OLED»), выбор ширины и уровня анимаций, сворачиваемая боковая панель, быстрый поиск Ctrl+K, локальные SVG-графики в истории стримов, единые тумблеры переключения вместо галочек и страница «Модули» (9 отключаемых модулей).",
+      "Встроенная Студия («Стрим» → «Студия») с полной поддержкой OBS Studio и Streamlabs Desktop: переключение сцен и источников, аудиомикшер активной сцены с индикаторами громкости, кнопки эфира/записи/повтора, маркеры Twitch, очередь оповещений с модерацией, мультичат, лента событий и виджет пульта (счётчики, действия, итоги прошлого стрима). 7 блоков можно переставлять и менять по размеру; в Streamlabs Desktop поддерживается живой показ через виртуальную веб-камеру (60 к/с).",
+      "Умный чат и встроенный чат-бот: смайлы 7TV / BetterTTV / FrankerFaceZ и выбор смайлов, настройка шрифта, карточка зрителя с заметками и модерацией Twitch в один клик, автопауза прокрутки, подсветка упоминаний и ключевых слов со звуком, отдельный аккаунт бота, объявление о начале стрима, свои команды, таймеры, полная автомодерация и обновлённый чат на экране в стиле «Неон».",
+      "События Twitch и раздел «Канал Twitch»: оповещения о фолловерах, подписках, продлениях, подарках, рейдах и битсах в стилях «Неон» и «Чистый текст» со звуковыми джинглами (Web Audio); вкладка «Канал Twitch» со статусом, разбивкой подписок, списками подписчиков и фолловеров, постоянной историей событий и кнопкой «Повторить».",
+      "Выбор мема зрителями: кнопка «＋ Выбор мема» в наградах, переключатель «В каталог» в медиатеке, выбор по номеру #N, названию или поиску на Klipy, команда !мемы / !memes, фильтр безопасности, необязательная ручная проверка и автовозврат баллов при ошибке."
+    ],
+    "changes_en": [
+      "Redesigned control panel: 4 color palettes (including “Neon OLED”), panel width and motion options, collapsible sidebar, Ctrl+K quick search, local SVG charts in stream history, unified pill toggle switches instead of checkboxes, and a “Modules” page (9 toggleable modules).",
+      "Built-in Studio (“Stream” → “Studio”) with full OBS Studio and Streamlabs Desktop parity: scene and source switching, active-scene audio mixer with live meters, stream/record/replay controls, Twitch markers, alert queue with moderation, multi-chat, event feed, and a deck widget (counters, actions, last stream summary). 7 blocks can be rearranged and resized; Streamlabs Desktop supports live preview via Virtual Webcam (60 fps).",
+      "Smart chat and built-in chat bot: 7TV / BetterTTV / FrankerFaceZ emotes and emote picker, font size controls, viewer dossier with notes and 1-click Twitch moderation, hover auto-pause, @mention and keyword highlights with sound, separate bot account, stream-online announcements, custom commands, timers, full auto-moderation, and a refreshed on-screen chat overlay with “Neon” style.",
+      "Twitch Events and “Twitch Channel” hub: follow, subscription, resub, gift, raid, and bits alerts in “Neon” and “Clean text” styles with Web Audio jingles; “Twitch Channel” tab with stream status, sub breakdown donut, subscriber/follower lists, persistent event history, and a Replay button.",
+      "Viewer meme picker: “＋ Meme picker” reward button, “In catalog” toggle in Media, selection by #N, name, or Klipy search, !memes command, safety filtering, optional manual review, and automatic point refunds on misses."
+    ]
+  },
+  {
     "version": "2.6.2",
     "date": "2026-12-08",
     "changes": [

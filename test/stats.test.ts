@@ -516,7 +516,10 @@ test('бот: при входе Twitch просит и права статист
   await app.auth.startLogin();
   app.auth.cancelLogin();
   const scopes = new URLSearchParams(twitch.calls.find((c) => c.url.endsWith('/oauth2/device'))!.body).get('scopes')!.split(' ');
-  assert.deepEqual(scopes.sort(), ['channel:manage:redemptions', ...STATS_SCOPES, 'user:read:chat', 'user:write:chat', 'clips:edit'].sort());
+  assert.deepEqual(scopes.sort(), [
+    'channel:manage:redemptions', ...STATS_SCOPES, 'user:read:chat', 'user:write:chat', 'clips:edit',
+    'moderator:manage:announcements', 'moderator:manage:chat_messages', 'moderator:manage:banned_users',
+  ].sort());
 });
 
 test('настройки overlay статистики проверяются', () => {

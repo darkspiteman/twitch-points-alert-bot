@@ -45,7 +45,8 @@ function openStats(port: number, query: string, ua: string): Promise<{ ws: WebSo
 
 test('палитра панели: проверка значения, по умолчанию «Аметист», уходит в док вместе со статистикой', async () => {
   assert.deepEqual(validateSettingsPatch({ panelTheme: 'graphite' }), { ok: { panelTheme: 'graphite' }, error: null });
-  assert.match(validateSettingsPatch({ panelTheme: 'neon' }).error ?? '', /Неверная палитра панели/);
+  assert.deepEqual(validateSettingsPatch({ panelTheme: 'neon' }), { ok: { panelTheme: 'neon' }, error: null });
+  assert.match(validateSettingsPatch({ panelTheme: 'bogus' }).error ?? '', /Неверная палитра панели/);
   const { port } = await startApp();
   const st = await (await api(port, 'GET', '/api/state')).json() as { settings: { panelTheme: string } };
   assert.equal(st.settings.panelTheme, 'amethyst');

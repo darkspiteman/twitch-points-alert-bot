@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import type { App } from '../app.ts';
-import { PUBLIC_DIR, validateSettingsPatch, publicSettings, SUPPORT_LINKS, SECRET_SETTINGS, APP_VERSION } from '../config.ts';
+import { PUBLIC_DIR, validateSettingsPatch, publicSettings, cleanModules, SUPPORT_LINKS, SECRET_SETTINGS, APP_VERSION } from '../config.ts';
 import { FindError, KLIPY_TYPES, type KlipyType } from '../find.ts';
 import { HelixError } from '../twitch/helix.ts';
 import { MAX_UPLOAD_BYTES, isRemote, mediaFlags } from '../media.ts';
@@ -57,7 +57,10 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
     changelog: app.updater.localChangelog(),
     queue: app.queue.snapshot(),
     rewards: app.db.listRewards(),
-    media: app.db.listMedia().map((m) => ({ ...m, ...mediaFlags(m), usedBy: app.db.mediaUsage(m.id).map((r) => r.title) })),
+    media: (() => {
+      const catIdx = new Map(app.db.catalogMedia().map((m, i) => [m.id, i + 1]));
+      return app.db.listMedia().map((m) => ({ ...m, ...mediaFlags(m), catalogIndex: catIdx.get(m.id) ?? 0, usedBy: app.db.mediaUsage(m.id).map((r) => r.title) }));
+    })(),
     redemptions: app.db.recentRedemptions(50),
     events: app.db.recentEvents(100),
     autostart: await getAutostart().catch(() => false),
@@ -104,6 +107,28 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
 
   // 2.1.0: общий чат.
   add('GET', '/api/chat', () => ({ chat: app.chatStatus() }));
+  // 3.0.0: смайлы 7TV/BTTV/FFZ, досье зрителя, личные заметки и быстрая модерация.
+  add('GET', '/api/chat/emotes', async () => await app.getChatEmotesList());
+  add('POST', '/api/chat/emotes/refresh', async () => app.refreshChatEmotes());
+  add('GET', '/api/chat/viewer', (req) => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    return {
+      viewer: app.viewerDossier({
+        platform: url.searchParams.get('platform') ?? undefined,
+        userId: url.searchParams.get('userId') ?? undefined,
+        login: url.searchParams.get('login') ?? undefined,
+        user: url.searchParams.get('user') ?? undefined,
+      }),
+    };
+  });
+  add('PUT', '/api/chat/viewer/note', (_q, _r, _p, body) => {
+    const b = (body ?? {}) as { platform?: string; userKey?: string; userName?: string; note?: string };
+    try { return app.setViewerNote(b); } catch (e) { throw new HttpError(400, (e as Error).message); }
+  });
+  add('POST', '/api/chat/mod/action', async (_q, _r, _p, body) => {
+    const b = (body ?? {}) as { action?: string; userId?: string; login?: string; user?: string; messageId?: string; durationSec?: number; reason?: string };
+    try { return await app.chatModAction(b); } catch (e) { throw new HttpError(400, (e as Error).message); }
+  });
   add('GET', '/api/chat/translator', () => app.translationInstaller.status());
   add('POST', '/api/chat/translator/install', () => app.translationInstaller.start());
   add('POST', '/api/chat/translate', async (_q, _r, _p, body) => {
@@ -113,6 +138,82 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
   add('POST', '/api/chat/send', async (_q, _r, _p, body) => {
     const b = (body ?? {}) as { text?: unknown; twitch?: unknown; youtube?: unknown };
     try { return await app.sendChat(String(b.text ?? ''), { twitch: b.twitch === true, youtube: b.youtube === true }); } catch (e) { throw new HttpError(400, (e as Error).message); }
+  });
+  // 3.0.0: отдельный аккаунт бота Twitch и проверка сообщения о начале стрима.
+  add('POST', '/api/chat/bot/login', async () => app.botAuth.startLogin());
+  add('POST', '/api/chat/bot/cancel', () => { app.botAuth.cancelLogin(); return { ok: true }; });
+  add('POST', '/api/chat/bot/logout', async () => { await app.botAuth.logout(); app.journal('info', 'chat', 'Аккаунт бота Twitch отключён'); return { ok: true }; });
+  add('POST', '/api/chat/announce/test', async () => {
+    try {
+      const r = await app.sendStreamAnnounce({ test: true });
+      if (!r.ok) throw new HttpError(400, r.error || 'Не удалось отправить сообщение в чат');
+      return r;
+    } catch (e) {
+      if (e instanceof HttpError) throw e;
+      throw new HttpError(400, (e as Error).message);
+    }
+  });
+  // 3.0.0: свои текстовые команды и таймеры чата.
+  add('GET', '/api/chatbot', () => ({ chatbot: app.chatBot.state() }));
+  add('POST', '/api/chatbot/enabled', (_q, _r, _p, body) => {
+    const b = (body ?? {}) as { enabled?: unknown };
+    app.chatBot.setEnabled(b.enabled === true);
+    return { chatbot: app.chatBot.state() };
+  });
+  add('POST', '/api/chatbot/command', (_q, _r, _p, body) => {
+    try { const command = app.chatBot.upsertCommand(body); return { command, chatbot: app.chatBot.state() }; }
+    catch (e) { throw new HttpError(400, (e as Error).message); }
+  });
+  add('PUT', '/api/chatbot/command/:id', (_q, _r, params, body) => {
+    try { const command = app.chatBot.upsertCommand(body, params.id); return { command, chatbot: app.chatBot.state() }; }
+    catch (e) { throw new HttpError(400, (e as Error).message); }
+  });
+  add('DELETE', '/api/chatbot/command/:id', (_q, _r, params) => {
+    if (!app.chatBot.deleteCommand(params.id)) throw new HttpError(404, 'Команда не найдена');
+    return { ok: true, chatbot: app.chatBot.state() };
+  });
+  add('POST', '/api/chatbot/command/:id/test', async (_q, _r, params) => {
+    try { return await app.chatBot.testCommand(params.id); }
+    catch (e) { throw new HttpError(400, (e as Error).message); }
+  });
+  add('POST', '/api/chatbot/timer', (_q, _r, _p, body) => {
+    try { const timer = app.chatBot.upsertTimer(body); return { timer, chatbot: app.chatBot.state() }; }
+    catch (e) { throw new HttpError(400, (e as Error).message); }
+  });
+  add('PUT', '/api/chatbot/timer/:id', (_q, _r, params, body) => {
+    try { const timer = app.chatBot.upsertTimer(body, params.id); return { timer, chatbot: app.chatBot.state() }; }
+    catch (e) { throw new HttpError(400, (e as Error).message); }
+  });
+  add('DELETE', '/api/chatbot/timer/:id', (_q, _r, params) => {
+    if (!app.chatBot.deleteTimer(params.id)) throw new HttpError(404, 'Таймер не найден');
+    return { ok: true, chatbot: app.chatBot.state() };
+  });
+  add('POST', '/api/chatbot/timer/:id/test', async (_q, _r, params) => {
+    try { return await app.chatBot.testTimer(params.id); }
+    catch (e) { throw new HttpError(400, (e as Error).message); }
+  });
+  add('GET', '/api/chatbot/export', () => app.chatBot.exportConfig());
+  add('POST', '/api/chatbot/import', (_q, _r, _p, body) => {
+    try {
+      const b = (body ?? {}) as { data?: unknown; mode?: unknown };
+      const mode = b.mode === 'replace' ? 'replace' : 'merge';
+      const imported = app.chatBot.importConfig(b.data ?? b, mode);
+      return { imported, chatbot: app.chatBot.state() };
+    } catch (e) { throw new HttpError(400, (e as Error).message); }
+  });
+  // 3.0.0: автомодерация чата Twitch.
+  add('GET', '/api/moderation', () => ({ moderation: app.chatModView() }));
+  add('PUT', '/api/moderation/settings', (_q, _r, _p, body) => {
+    app.chatMod.update(body);
+    return { moderation: app.chatModView() };
+  });
+  add('POST', '/api/moderation/test', (_q, _r, _p, body) => {
+    const b = (body ?? {}) as { text?: unknown };
+    return { result: app.chatMod.testText(String(b.text ?? '')) };
+  });
+  add('POST', '/api/moderation/log/clear', () => {
+    app.chatMod.clearLog();
+    return { moderation: app.chatModView() };
   });
   add('POST', '/api/youtube/login', async () => {
     try { return await app.youtubeAuth.startLogin(); } catch (e) { throw new HttpError(400, (e as Error).message); }
@@ -139,6 +240,7 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
     const before = app.db.getSettings();
     // Ключи API — в базу зашифрованными (DPAPI), остальные настройки — как есть.
     const rest: Record<string, unknown> = { ...ok };
+    if (ok.modules) rest.modules = cleanModules({ ...before.modules, ...ok.modules });
     for (const k of SECRET_SETTINGS) {
       if (ok[k] === undefined) continue;
       await app.saveSecret(k, String(ok[k]));
@@ -176,7 +278,8 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
     if (ok.obsWsPassword !== undefined || ok.obsWsPort !== undefined || ok.streamlabsWsToken !== undefined || ok.streamlabsWsPort !== undefined || ok.streamApp !== undefined || ok.obsConfigDir !== undefined) app.stats.syncObs(true);
     // «Награды только в эфире» включили или выключили — применить сразу.
     if (ok.rewardsOnlyLive !== undefined) void app.queueRewardsLive(null);
-    if ((ok.ttsEnabled !== undefined || ok.ttsReview !== undefined || ok.counterStyle !== undefined || ok.counterScale !== undefined || ok.panelTheme !== undefined) && app.hub.statsClientCount > 0) app.hub.broadcastStats(app.statsPayload());
+    if ((ok.ttsEnabled !== undefined || ok.ttsReview !== undefined || ok.counterStyle !== undefined || ok.counterScale !== undefined || ok.panelTheme !== undefined || ok.modules !== undefined) && app.hub.statsClientCount > 0) app.hub.broadcastStats(app.statsPayload());
+    if (ok.chatEmotes7tv !== undefined || ok.chatEmotesBttv !== undefined || ok.chatEmotesFfz !== undefined || ok.chatFontSize !== undefined || ok.chatDockHoverPause !== undefined || ok.chatDockHighlight !== undefined || ok.chatDockHighlightWords !== undefined || ok.chatDockHighlightSound !== undefined || ok.modules !== undefined) app.pushChatStatus();
     if (ok.telegramToken !== undefined) {
       note = ok.telegramToken ? 'Токен бота Telegram сохранён.' : 'Токен бота Telegram удалён.';
       app.journal('info', 'settings', note); // сам токен в журнал не пишется
@@ -209,6 +312,8 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
     return { settings: publicSettings(after), note, find: app.finder.status() };
   });
 
+  add('GET', '/api/modules', () => ({ modules: app.db.getSettings().modules, busy: app.modulesBusy() }));
+
   add('POST', '/api/rewards/sync', async () => {
     if (app.auth.state.status !== 'ok') throw new HttpError(400, 'Сначала войдите в Twitch');
     return app.syncRewards();
@@ -225,6 +330,11 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
     const id = `local-${Date.now().toString(36)}`;
     app.db.insertLocalReward(id, title, 0);
     return { id };
+  });
+  add('POST', '/api/rewards/create-meme', async (_q, _r, _p, body) => {
+    const cost = Number((body as { cost?: number } | null)?.cost ?? 500);
+    if (!Number.isInteger(cost) || cost < 1 || cost > 10_000_000) throw new HttpError(400, 'Стоимость должна быть целым числом от 1');
+    try { return await app.createMemeReward(cost); } catch (e) { throw new HttpError(400, (e as Error).message); }
   });
   add('POST', '/api/rewards/:id', async (_q, _r, p, body) => {
     const r = app.db.getReward(p.id);
@@ -243,6 +353,15 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
       if (b.play_mode !== 'video' && b.play_mode !== 'audio') throw new HttpError(400, 'Неверный режим воспроизведения');
       cfg.play_mode = b.play_mode;
     }
+    if (b.meme_mode !== undefined) {
+      if (!['off', 'catalog', 'klipy', 'both'].includes(String(b.meme_mode))) throw new HttpError(400, 'Неверный режим выбора мема');
+      cfg.meme_mode = String(b.meme_mode);
+    }
+    if (b.meme_klipy_type !== undefined) {
+      if (!['clips_or_gifs', 'clips', 'gifs', 'stickers'].includes(String(b.meme_klipy_type))) throw new HttpError(400, 'Неверный формат мемов Klipy');
+      cfg.meme_klipy_type = String(b.meme_klipy_type);
+    }
+    if (b.meme_review !== undefined) cfg.meme_review = b.meme_review ? 1 : 0;
     for (const k of ['media_id', 'sound_id', 'video_id']) {
       if (b[k] === undefined) continue;
       if (b[k] === null || b[k] === '') { cfg[k] = null; continue; }
@@ -253,12 +372,12 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
       cfg[k] = m.id;
     }
     const updated = app.db.updateRewardConfig(p.id, cfg);
-    // Озвучка: награде бота включаем в Twitch «Требовать ввод текста», чтобы зритель мог написать текст.
-    if (cfg.tts === 1 && r.manageable) {
+    // Озвучка или выбор мема: награде бота включаем в Twitch «Требовать ввод текста», чтобы зритель мог написать текст.
+    if ((cfg.tts === 1 || (typeof cfg.meme_mode === 'string' && cfg.meme_mode !== 'off')) && r.manageable) {
       let raw: { is_user_input_required?: boolean } = {};
       try { raw = JSON.parse(r.raw || '{}'); } catch { /* */ }
       if (!raw.is_user_input_required) {
-        await app.updateOwnReward(r.id, { is_user_input_required: true }).catch((e) => app.journal('warn', 'tts', `«${r.title}»: не удалось включить ввод текста в Twitch: ${(e as Error).message}`));
+        await app.updateOwnReward(r.id, { is_user_input_required: true }).catch((e) => app.journal('warn', 'reward', `«${r.title}»: не удалось включить ввод текста в Twitch: ${(e as Error).message}`));
       }
     }
     if (cfg.bot_enabled === 1 && !r.bot_enabled && !r.manageable && !r.id.startsWith('local-') && app.db.getSettings().mode === 'active') {
@@ -438,6 +557,14 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
     if (!m || m.source !== 'klipy') throw new HttpError(404, 'Онлайн-медиа не найдено');
     return app.finder.resolveRemote(m.remote_ref, 10_000).catch(findErr);
   });
+  add('POST', '/api/media/:id/catalog', (_q, _r, p, body) => {
+    const m = app.db.getMedia(p.id);
+    if (!m) throw new HttpError(404, 'Файл не найден');
+    const inCatalog = Boolean((body as { inCatalog?: unknown } | null)?.inCatalog);
+    app.db.setMediaCatalog(p.id, inCatalog);
+    app.hub.broadcastPanel({ type: 'invalidate', what: 'media' });
+    return { ok: true, id: p.id, in_catalog: inCatalog ? 1 : 0 };
+  });
 
   add('POST', '/api/test', () => {
     const r = app.router.testBuiltin();
@@ -460,6 +587,11 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
     return app.remoteView();
   });
   add('POST', '/api/queue/skip', () => ({ skipped: app.queue.skip() }));
+  add('POST', '/api/queue/replay', () => {
+    const r = app.queue.replayLast();
+    if (!r.ok) throw new HttpError(400, r.reason);
+    return { ok: true };
+  });
   add('POST', '/api/queue/clear', () => ({ cleared: app.queue.clear() }));
   add('POST', '/api/queue/pause', () => { app.queue.setPaused(true); return { ok: true }; });
   add('POST', '/api/queue/resume', () => { app.queue.setPaused(false); return { ok: true }; });
@@ -587,6 +719,92 @@ export function createServer(app: App, hooks: ServerHooks): http.Server {
     try { return { dir: app.backupScenes() }; } catch (e) { throw new HttpError(400, (e as Error).message); }
   });
   add('POST', '/api/obs/launch', () => launchObs(app));
+  // ---------------- События Twitch (3.0.0) ----------------
+  add('GET', '/api/stream-alerts', () => app.streamAlertsView());
+  add('PUT', '/api/stream-alerts', (_q, _r, _p, body) => {
+    app.streamAlerts.updateConfig(body);
+    app.hub.broadcastPanel({ type: 'invalidate', what: 'stream-alerts' });
+    return app.streamAlertsView();
+  });
+  add('POST', '/api/stream-alerts/test', async (_q, _r, _p, body) => {
+    const b = (body ?? {}) as { kind?: unknown; sendChat?: unknown };
+    const kind = String(b.kind ?? '') as import('../stream-alerts.ts').StreamAlertKind;
+    const r = await app.streamAlerts.test(kind, { sendChat: Boolean(b.sendChat) });
+    if (!r.ok) throw new HttpError(400, r.reason);
+    return r;
+  });
+  // ---------------- Центр данных канала Twitch (3.0.0) ----------------
+  add('GET', '/api/twitch/channel', async (req) => {
+    const u = new URL(req.url ?? '/', 'http://x');
+    return app.twitchChannelView(u.searchParams.get('refresh') === '1');
+  });
+  add('POST', '/api/twitch/channel/replay', async (_q, _r, _p, body) => {
+    const b = (body ?? {}) as { id?: unknown; kind?: unknown; userName?: unknown; tier?: unknown; gifterName?: unknown; count?: unknown; sendChat?: unknown };
+    const id = Number(b.id) || 0;
+    const r = id > 0
+      ? await app.replayTwitchEvent(id, Boolean(b.sendChat))
+      : await app.replayTwitchPerson({
+          kind: String(b.kind ?? ''),
+          userName: String(b.userName ?? ''),
+          tier: b.tier === undefined ? undefined : String(b.tier),
+          gifterName: b.gifterName === undefined ? undefined : String(b.gifterName),
+          count: b.count === undefined ? undefined : Number(b.count),
+          sendChat: Boolean(b.sendChat),
+        });
+    if (!r.ok) throw new HttpError(400, r.reason);
+    return r;
+  });
+  // ---------------- Встроенная «Студия» (OBS Studio + Streamlabs Desktop) ----------------
+  let studioKeepTimer: NodeJS.Timeout | null = null;
+  const touchStudioObs = () => {
+    app.stats.keepObs('studio', true);
+    if (studioKeepTimer) clearTimeout(studioKeepTimer);
+    studioKeepTimer = setTimeout(() => { studioKeepTimer = null; app.stats.keepObs('studio', false); }, 15_000);
+    studioKeepTimer.unref();
+  };
+  add('GET', '/api/obs/studio', async () => { touchStudioObs(); return await app.studio.getState(); });
+  add('GET', '/api/obs/studio/meters', () => { touchStudioObs(); return app.studio.getMeters(); });
+  add('GET', '/api/obs/studio/preview', async (_q, res) => {
+    touchStudioObs();
+    const buf = await app.studio.getPreviewJpeg();
+    if (!buf) { res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': buf.length, 'Cache-Control': 'no-store' });
+    res.end(buf);
+  }, true);
+  add('POST', '/api/obs/studio/scene', async (_q, _r, _p, body) => {
+    const b = (body ?? {}) as { scene?: unknown };
+    try { return await app.studio.setScene(String(b.scene ?? '')); } catch (e) { throw bad(e); }
+  });
+  add('POST', '/api/obs/studio/source', async (_q, _r, _p, body) => {
+    const b = (body ?? {}) as { scene?: unknown; itemId?: unknown; enabled?: unknown };
+    try { return await app.studio.setSourceEnabled(String(b.scene ?? ''), Number(b.itemId), Boolean(b.enabled)); } catch (e) { throw bad(e); }
+  });
+  add('POST', '/api/obs/studio/mixer', async (_q, _r, _p, body) => {
+    const b = (body ?? {}) as { input?: unknown; muted?: unknown; volume?: unknown };
+    const input = String(b.input ?? '');
+    try {
+      let res: Record<string, unknown> = { ok: true };
+      if (typeof b.muted === 'boolean') res = { ...res, ...(await app.studio.setInputMute(input, b.muted)) };
+      if (typeof b.volume === 'number') res = { ...res, ...(await app.studio.setInputVolume(input, b.volume)) };
+      return res;
+    } catch (e) { throw bad(e); }
+  });
+  add('POST', '/api/obs/studio/stream', async (_q, _r, _p, body) => {
+    const action = String((body as { action?: unknown } | null)?.action ?? '');
+    try { return await app.studio.controlStream(action as 'start' | 'stop'); } catch (e) { throw bad(e); }
+  });
+  add('POST', '/api/obs/studio/record', async (_q, _r, _p, body) => {
+    const action = String((body as { action?: unknown } | null)?.action ?? '');
+    try { return await app.studio.controlRecord(action as 'start' | 'stop' | 'togglePause'); } catch (e) { throw bad(e); }
+  });
+  add('POST', '/api/obs/studio/replay', async (_q, _r, _p, body) => {
+    const action = String((body as { action?: unknown } | null)?.action ?? '');
+    try { return await app.studio.controlReplay(action as 'start' | 'stop' | 'save'); } catch (e) { throw bad(e); }
+  });
+  add('POST', '/api/obs/studio/virtualcam', async (_q, _r, _p, body) => {
+    const action = String((body as { action?: unknown } | null)?.action ?? '');
+    try { return await app.studio.controlVirtualCam(action as 'start' | 'stop'); } catch (e) { throw bad(e); }
+  });
   add('POST', '/api/open-folder', (_q, _r, _p, body) => {
     const which = String((body as { which?: string } | null)?.which ?? '');
     const dirs: Record<string, string> = { logs: app.opts.paths.logDir, media: app.opts.paths.mediaDir, backups: app.opts.paths.backupDir, data: app.opts.paths.dataDir, botbackups: backupDir(app.opts.paths.dataDir), shorts: app.moments.dirShorts };
@@ -682,7 +900,7 @@ function setSecurityHeaders(res: ServerResponse, port: number): void {
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.setHeader('Content-Security-Policy', [
-    "default-src 'self'", "script-src 'self'", "style-src 'self'", "img-src 'self' data: blob: https://static-cdn.jtvnw.net https://images.live.vkvideo.ru/smile/ https://files.kick.com/emotes/ https://*.klipy.com https://cdn.freesound.org",
+    "default-src 'self'", "script-src 'self'", "style-src 'self'", "img-src 'self' data: blob: https://static-cdn.jtvnw.net https://cdn.7tv.app/emote/ https://cdn.betterttv.net/emote/ https://cdn.frankerfacez.com/emote/ https://images.live.vkvideo.ru/smile/ https://files.kick.com/emotes/ https://*.klipy.com https://cdn.freesound.org",
     // Онлайн-мемы Klipy по правилам сервиса загружаются напрямую с его серверов; превью звуков — с Freesound.
     "media-src 'self' blob: https://*.klipy.com https://cdn.freesound.org", `connect-src 'self' ws://127.0.0.1:${port} ws://localhost:${port}`, "object-src 'none'", "base-uri 'none'", "frame-ancestors 'self'", "form-action 'none'",
   ].join('; '));

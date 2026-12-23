@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { defaultSettings, type Settings, SECRET_SETTINGS, ENC_PREFIX } from './config.ts';
+import { defaultSettings, cleanModules, type Settings, SECRET_SETTINGS, ENC_PREFIX } from './config.ts';
 
 export interface RewardRow {
   id: string;
@@ -21,6 +21,12 @@ export interface RewardRow {
   chroma_key: number;
   /** 1.7.0: озвучить текст зрителя голосом Windows. */
   tts: number;
+  /** 3.0.0: выбор мема зрителем ('off' | 'catalog' | 'klipy' | 'both'). */
+  meme_mode: 'off' | 'catalog' | 'klipy' | 'both';
+  /** 3.0.0: формат мемов при поиске в Klipy ('clips_or_gifs' | 'clips' | 'gifs' | 'stickers'). */
+  meme_klipy_type: 'clips_or_gifs' | 'clips' | 'gifs' | 'stickers';
+  /** 3.0.0: проверять выбранный зрителем мем в доке перед показом (по умолчанию 0 — сразу на экран). */
+  meme_review: number;
   volume: number;
   duration_ms: number;
   delay_ms: number;
@@ -50,6 +56,10 @@ export interface MediaRow {
   attribution: string;
   /** Страница источника (для подписи/проверки лицензии). */
   source_url: string;
+  /** 3.0.0: доступен зрителям в каталоге мемов (!мемы). */
+  in_catalog?: number;
+  /** 3.0.0: ссылка на превью-картинку Klipy (для визуальной сетки каталога). */
+  preview_url?: string;
 }
 
 export interface RedemptionRow {
@@ -67,6 +77,40 @@ export interface RedemptionRow {
 }
 
 export interface EventRow { id: number; ts: number; level: string; type: string; message: string }
+
+/** 3.0.0: Постоянная история событий канала Twitch (фолловеры, подписки, подарки, рейды, битсы). */
+export interface TwitchEventRow {
+  id: number;
+  ts: number;
+  kind: string;
+  user_name: string;
+  user_login: string;
+  tier: string;
+  amount: number;
+  message: string;
+  is_anonymous: number;
+  raw: string;
+}
+
+/** 3.0.0: Личная заметка стримера о зрителе (хранится локально, входит в резервную копию). */
+export interface ViewerNoteRow {
+  platform: string;
+  user_key: string;
+  user_name: string;
+  note: string;
+  updated_at: number;
+}
+
+/** 3.0.0: Локальная история сообщений чата Twitch (только Twitch; чат YouTube на диск не пишется). */
+export interface TwitchChatHistoryRow {
+  id: string;
+  ts: number;
+  user_id: string;
+  login: string;
+  user_name: string;
+  text: string;
+  deleted: number;
+}
 
 const SCHEMA: string[] = [
   `CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
@@ -90,6 +134,19 @@ const SCHEMA: string[] = [
   `CREATE TABLE IF NOT EXISTS seen_messages (message_id TEXT PRIMARY KEY, ts INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, level TEXT NOT NULL, type TEXT NOT NULL, message TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts)`,
+  // 3.0.0: постоянная история событий канала Twitch.
+  `CREATE TABLE IF NOT EXISTS twitch_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, kind TEXT NOT NULL,
+     user_name TEXT NOT NULL DEFAULT '', user_login TEXT NOT NULL DEFAULT '', tier TEXT NOT NULL DEFAULT '',
+     amount INTEGER NOT NULL DEFAULT 0, message TEXT NOT NULL DEFAULT '', is_anonymous INTEGER NOT NULL DEFAULT 0, raw TEXT NOT NULL DEFAULT '{}')`,
+  `CREATE INDEX IF NOT EXISTS idx_twitch_events_ts ON twitch_events(ts)`,
+  // 3.0.0: личные заметки стримера и локальная история сообщений Twitch (YouTube остаётся строго в памяти).
+  `CREATE TABLE IF NOT EXISTS viewer_notes (platform TEXT NOT NULL, user_key TEXT NOT NULL, user_name TEXT NOT NULL DEFAULT '',
+     note TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(platform, user_key))`,
+  `CREATE TABLE IF NOT EXISTS twitch_chat_history (id TEXT PRIMARY KEY, ts INTEGER NOT NULL, user_id TEXT NOT NULL DEFAULT '',
+     login TEXT NOT NULL DEFAULT '', user_name TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '', deleted INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE INDEX IF NOT EXISTS idx_tw_chat_ts ON twitch_chat_history(ts DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_tw_chat_user ON twitch_chat_history(user_id, ts DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_tw_chat_login ON twitch_chat_history(login, ts DESC)`,
   // 1.6.0: зрители чата (сколько стримов были) и итоги стримов.
   `CREATE TABLE IF NOT EXISTS chatter_history (login TEXT PRIMARY KEY, name TEXT NOT NULL, first_seen INTEGER NOT NULL,
      last_seen INTEGER NOT NULL, visits INTEGER NOT NULL DEFAULT 0, last_session TEXT NOT NULL DEFAULT '')`,
@@ -100,9 +157,11 @@ const SCHEMA: string[] = [
 export class Db {
   readonly raw: DatabaseSync;
   private settingsCache: Settings | null = null;
+  private twChatInsertCount = 0;
 
   constructor(file: string) {
     this.raw = new DatabaseSync(file);
+    this.raw.function('ulower', (v) => String(v ?? '').toLowerCase());
     this.raw.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
     for (const s of SCHEMA) this.raw.exec(s);
     this.raw.prepare(`INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '1')`).run();
@@ -116,6 +175,9 @@ export class Db {
     if (!cols.includes('chroma_key')) this.raw.exec('ALTER TABLE rewards ADD COLUMN chroma_key INTEGER NOT NULL DEFAULT 0');
     if (!cols.includes('play_mode')) this.raw.exec("ALTER TABLE rewards ADD COLUMN play_mode TEXT NOT NULL DEFAULT 'video'");
     if (!cols.includes('tts')) this.raw.exec('ALTER TABLE rewards ADD COLUMN tts INTEGER NOT NULL DEFAULT 0');
+    if (!cols.includes('meme_mode')) this.raw.exec("ALTER TABLE rewards ADD COLUMN meme_mode TEXT NOT NULL DEFAULT 'off'");
+    if (!cols.includes('meme_klipy_type')) this.raw.exec("ALTER TABLE rewards ADD COLUMN meme_klipy_type TEXT NOT NULL DEFAULT 'clips_or_gifs'");
+    if (!cols.includes('meme_review')) this.raw.exec('ALTER TABLE rewards ADD COLUMN meme_review INTEGER NOT NULL DEFAULT 0');
     const rcols = (this.raw.prepare('PRAGMA table_info(redemptions)').all() as { name: string }[]).map((c) => c.name);
     if (!rcols.includes('twitch_pending')) this.raw.exec('ALTER TABLE redemptions ADD COLUMN twitch_pending INTEGER NOT NULL DEFAULT 0');
     const mcols = (this.raw.prepare('PRAGMA table_info(media)').all() as { name: string }[]).map((c) => c.name);
@@ -123,6 +185,8 @@ export class Db {
     if (!mcols.includes('remote_ref')) this.raw.exec("ALTER TABLE media ADD COLUMN remote_ref TEXT NOT NULL DEFAULT ''");
     if (!mcols.includes('attribution')) this.raw.exec("ALTER TABLE media ADD COLUMN attribution TEXT NOT NULL DEFAULT ''");
     if (!mcols.includes('source_url')) this.raw.exec("ALTER TABLE media ADD COLUMN source_url TEXT NOT NULL DEFAULT ''");
+    if (!mcols.includes('in_catalog')) this.raw.exec('ALTER TABLE media ADD COLUMN in_catalog INTEGER NOT NULL DEFAULT 0');
+    if (!mcols.includes('preview_url')) this.raw.exec("ALTER TABLE media ADD COLUMN preview_url TEXT NOT NULL DEFAULT ''");
     // 1.4.0: язык. У тех, кто уже пользовался ботом, остаётся русский; новым установкам язык подскажет панель.
     const hasSettings = (this.raw.prepare('SELECT COUNT(*) AS n FROM settings').get() as { n: number }).n > 0;
     if (hasSettings) this.raw.prepare(`INSERT OR IGNORE INTO settings(key, value) VALUES ('language', '"ru"')`).run();
@@ -163,6 +227,7 @@ export class Db {
     for (const k of SECRET_SETTINGS) {
       if (typeof s[k] === 'string' && (s[k] as string).startsWith(ENC_PREFIX)) s[k] = this.secretPlain.get(k) ?? '';
     }
+    s.modules = cleanModules(s.modules);
     this.settingsCache = s as unknown as Settings;
     return { ...this.settingsCache };
   }
@@ -262,8 +327,8 @@ export class Db {
     for (const r of all) if (!keep.has(r.id)) stmt.run(Date.now(), r.id);
   }
 
-  updateRewardConfig(id: string, cfg: Partial<Pick<RewardRow, 'bot_enabled' | 'media_id' | 'sound_id' | 'video_id' | 'play_mode' | 'chroma_key' | 'tts' | 'volume' | 'duration_ms' | 'delay_ms' | 'cooldown_sec' | 'show_caption' | 'created_by_bot'>>): RewardRow | undefined {
-    const allowed = ['bot_enabled', 'media_id', 'sound_id', 'video_id', 'play_mode', 'chroma_key', 'tts', 'volume', 'duration_ms', 'delay_ms', 'cooldown_sec', 'show_caption', 'created_by_bot'];
+  updateRewardConfig(id: string, cfg: Partial<Pick<RewardRow, 'bot_enabled' | 'media_id' | 'sound_id' | 'video_id' | 'play_mode' | 'chroma_key' | 'tts' | 'meme_mode' | 'meme_klipy_type' | 'meme_review' | 'volume' | 'duration_ms' | 'delay_ms' | 'cooldown_sec' | 'show_caption' | 'created_by_bot'>>): RewardRow | undefined {
+    const allowed = ['bot_enabled', 'media_id', 'sound_id', 'video_id', 'play_mode', 'chroma_key', 'tts', 'meme_mode', 'meme_klipy_type', 'meme_review', 'volume', 'duration_ms', 'delay_ms', 'cooldown_sec', 'show_caption', 'created_by_bot'];
     const keys = Object.keys(cfg).filter((k) => allowed.includes(k));
     if (keys.length) {
       const sql = `UPDATE rewards SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`;
@@ -279,11 +344,14 @@ export class Db {
 
   // ---------- медиа ----------
   listMedia(): MediaRow[] { return this.raw.prepare('SELECT * FROM media ORDER BY created_at DESC').all() as unknown as MediaRow[]; }
+  catalogMedia(): MediaRow[] { return this.raw.prepare("SELECT * FROM media WHERE in_catalog = 1 AND status != 'broken' ORDER BY created_at ASC, id ASC").all() as unknown as MediaRow[]; }
   getMedia(id: string): MediaRow | undefined { return this.raw.prepare('SELECT * FROM media WHERE id = ?').get(id) as unknown as MediaRow | undefined; }
   insertMedia(m: MediaRow): void {
-    this.raw.prepare(`INSERT INTO media(id, name, file_name, kind, mime, size, duration_ms, status, status_msg, created_at, source, remote_ref, attribution, source_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(m.id, m.name, m.file_name, m.kind, m.mime, m.size, m.duration_ms, m.status, m.status_msg, m.created_at, m.source ?? 'upload', m.remote_ref ?? '', m.attribution ?? '', m.source_url ?? '');
+    this.raw.prepare(`INSERT INTO media(id, name, file_name, kind, mime, size, duration_ms, status, status_msg, created_at, source, remote_ref, attribution, source_url, in_catalog, preview_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(m.id, m.name, m.file_name, m.kind, m.mime, m.size, m.duration_ms, m.status, m.status_msg, m.created_at, m.source ?? 'upload', m.remote_ref ?? '', m.attribution ?? '', m.source_url ?? '', m.in_catalog ? 1 : 0, m.preview_url ?? '');
   }
+  setMediaCatalog(id: string, inCatalog: boolean): void { this.raw.prepare('UPDATE media SET in_catalog = ? WHERE id = ?').run(inCatalog ? 1 : 0, id); }
+  setMediaPreviewUrl(id: string, url: string): void { this.raw.prepare('UPDATE media SET preview_url = ? WHERE id = ?').run(url.slice(0, 300), id); }
   updateMediaStatus(id: string, status: MediaRow['status'], msg: string, durationMs?: number): void {
     if (durationMs !== undefined) this.raw.prepare('UPDATE media SET status = ?, status_msg = ?, duration_ms = ? WHERE id = ?').run(status, msg, Math.round(durationMs), id);
     else this.raw.prepare('UPDATE media SET status = ?, status_msg = ? WHERE id = ?').run(status, msg, id);
@@ -344,6 +412,157 @@ export class Db {
   }
   recentEvents(limit = 100): EventRow[] {
     return this.raw.prepare('SELECT * FROM events ORDER BY id DESC LIMIT ?').all(limit) as unknown as EventRow[];
+  }
+
+  // ---------- постоянная история событий канала Twitch (3.0.0) ----------
+  addTwitchEvent(e: { ts?: number; kind: string; userName: string; userLogin: string; tier?: string; amount?: number; message?: string; isAnonymous?: boolean; raw?: unknown }): TwitchEventRow {
+    const ts = e.ts ?? Date.now();
+    const tier = String(e.tier ?? '');
+    const amount = Math.max(0, Math.round(Number(e.amount) || 0));
+    const message = String(e.message ?? '').slice(0, 500);
+    const isAnon = e.isAnonymous ? 1 : 0;
+    const raw = JSON.stringify(e.raw ?? {});
+    const r = this.raw.prepare(
+      `INSERT INTO twitch_events(ts, kind, user_name, user_login, tier, amount, message, is_anonymous, raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(ts, e.kind, String(e.userName ?? ''), String(e.userLogin ?? ''), tier, amount, message, isAnon, raw);
+    return {
+      id: Number(r.lastInsertRowid), ts, kind: e.kind, user_name: String(e.userName ?? ''),
+      user_login: String(e.userLogin ?? ''), tier, amount, message, is_anonymous: isAnon, raw,
+    };
+  }
+
+  listTwitchEvents(opts: { kind?: string; search?: string; limit?: number } = {}): TwitchEventRow[] {
+    const limit = Math.max(1, Math.min(500, Number(opts.limit) || 200));
+    const where: string[] = [];
+    const params: Array<string | number> = [];
+    if (opts.kind && opts.kind !== 'all') { where.push('kind = ?'); params.push(opts.kind); }
+    const q = (opts.search ?? '').trim().toLowerCase();
+    if (q) {
+      where.push('(ulower(user_name) LIKE ? OR ulower(user_login) LIKE ? OR ulower(message) LIKE ?)');
+      const pat = `%${q}%`;
+      params.push(pat, pat, pat);
+    }
+    const sql = `SELECT * FROM twitch_events${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY ts DESC, id DESC LIMIT ?`;
+    params.push(limit);
+    return this.raw.prepare(sql).all(...params) as unknown as TwitchEventRow[];
+  }
+
+  getTwitchEvent(id: number): TwitchEventRow | undefined {
+    return this.raw.prepare('SELECT * FROM twitch_events WHERE id = ?').get(id) as unknown as TwitchEventRow | undefined;
+  }
+
+  // ---------- досье зрителя и история чата Twitch (3.0.0) ----------
+  getViewerNote(platform: string, userKey: string): ViewerNoteRow | null {
+    if (!platform || !userKey) return null;
+    const row = this.raw.prepare('SELECT * FROM viewer_notes WHERE platform = ? AND user_key = ?')
+      .get(platform, userKey.toLowerCase()) as unknown as ViewerNoteRow | undefined;
+    return row ?? null;
+  }
+
+  listViewerNoteKeys(): string[] {
+    const rows = this.raw.prepare("SELECT platform, user_key FROM viewer_notes WHERE TRIM(note) <> ''").all() as unknown as Array<{ platform: string; user_key: string }>;
+    return rows.map((r) => `${r.platform}:${r.user_key}`);
+  }
+
+  setViewerNote(platform: string, userKey: string, userName: string, note: string): ViewerNoteRow | null {
+    const p = platform.trim().toLowerCase();
+    const k = userKey.trim().toLowerCase();
+    if (!p || !k) return null;
+    const clean = note.replace(/\r\n/g, '\n').trim().slice(0, 1000);
+    if (!clean) {
+      this.raw.prepare('DELETE FROM viewer_notes WHERE platform = ? AND user_key = ?').run(p, k);
+      return null;
+    }
+    const now = Date.now();
+    this.raw.prepare(
+      `INSERT INTO viewer_notes(platform, user_key, user_name, note, updated_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(platform, user_key) DO UPDATE SET user_name = excluded.user_name, note = excluded.note, updated_at = excluded.updated_at`,
+    ).run(p, k, userName.slice(0, 100), clean, now);
+    return { platform: p, user_key: k, user_name: userName.slice(0, 100), note: clean, updated_at: now };
+  }
+
+  /** Локальная история сообщений ТОЛЬКО Twitch (YouTube на диск никогда не пишется). */
+  addTwitchChatMessage(m: { id: string; ts: number; userId: string; login: string; userName: string; text: string }): void {
+    if (!m.id || !m.text) return;
+    this.raw.prepare(
+      `INSERT OR IGNORE INTO twitch_chat_history(id, ts, user_id, login, user_name, text, deleted) VALUES (?, ?, ?, ?, ?, ?, 0)`,
+    ).run(m.id, m.ts, m.userId, m.login.toLowerCase(), m.userName, m.text.slice(0, 600));
+    this.twChatInsertCount++;
+    if (this.twChatInsertCount >= 50) {
+      this.twChatInsertCount = 0;
+      this.pruneTwitchChatHistory(3000);
+    }
+  }
+
+  pruneTwitchChatHistory(maxRows = 3000): void {
+    this.raw.prepare(
+      `DELETE FROM twitch_chat_history WHERE id NOT IN (SELECT id FROM twitch_chat_history ORDER BY ts DESC LIMIT ?)`,
+    ).run(maxRows);
+  }
+
+  markTwitchChatDeleted(ids: string[]): void {
+    if (!ids.length) return;
+    const stmt = this.raw.prepare('UPDATE twitch_chat_history SET deleted = 1 WHERE id = ?');
+    for (const id of ids) stmt.run(id);
+  }
+
+  markTwitchChatUserDeleted(userId: string): void {
+    if (!userId) return;
+    this.raw.prepare('UPDATE twitch_chat_history SET deleted = 1 WHERE user_id = ?').run(userId);
+  }
+
+  listTwitchChatByUser(userId: string, login: string, limit = 50): TwitchChatHistoryRow[] {
+    const uid = userId.trim();
+    const l = login.trim().toLowerCase();
+    if (uid && l) {
+      return this.raw.prepare(
+        'SELECT * FROM twitch_chat_history WHERE user_id = ? OR login = ? ORDER BY ts DESC LIMIT ?',
+      ).all(uid, l, limit) as unknown as TwitchChatHistoryRow[];
+    }
+    if (uid) {
+      return this.raw.prepare(
+        'SELECT * FROM twitch_chat_history WHERE user_id = ? ORDER BY ts DESC LIMIT ?',
+      ).all(uid, limit) as unknown as TwitchChatHistoryRow[];
+    }
+    if (l) {
+      return this.raw.prepare(
+        'SELECT * FROM twitch_chat_history WHERE login = ? ORDER BY ts DESC LIMIT ?',
+      ).all(l, limit) as unknown as TwitchChatHistoryRow[];
+    }
+    return [];
+  }
+
+  viewerRedemptionStats(login: string, userName: string): { count: number; lastAt: number } {
+    const l = login.trim().toLowerCase();
+    const n = userName.trim().toLowerCase();
+    if (!l && !n) return { count: 0, lastAt: 0 };
+    const r = this.raw.prepare(
+      `SELECT COUNT(*) AS c, COALESCE(MAX(received_at), 0) AS last_at FROM redemptions
+       WHERE source != 'test' AND (ulower(user_login) = ? OR ulower(user_name) = ?)`,
+    ).get(l || n, n || l) as { c: number; last_at: number } | undefined;
+    return { count: Number(r?.c) || 0, lastAt: Number(r?.last_at) || 0 };
+  }
+
+  viewerTwitchEventSummary(login: string, userName: string): { followedAt: number | null; subTier: string; subAt: number | null; bits: number; gifts: number } {
+    const l = login.trim().toLowerCase();
+    const n = userName.trim().toLowerCase();
+    if (!l && !n) return { followedAt: null, subTier: '', subAt: null, bits: 0, gifts: 0 };
+    const rows = this.raw.prepare(
+      `SELECT kind, tier, amount, ts FROM twitch_events
+       WHERE ulower(user_login) = ? OR ulower(user_name) = ? ORDER BY ts DESC LIMIT 200`,
+    ).all(l || n, n || l) as Array<{ kind: string; tier: string; amount: number; ts: number }>;
+    let followedAt: number | null = null;
+    let subTier = '';
+    let subAt: number | null = null;
+    let bits = 0;
+    let gifts = 0;
+    for (const r of rows) {
+      if (r.kind === 'follow' && followedAt === null) followedAt = r.ts;
+      if ((r.kind === 'sub' || r.kind === 'resub') && subAt === null) { subAt = r.ts; subTier = r.tier || '1000'; }
+      if (r.kind === 'cheer') bits += Number(r.amount) || 0;
+      if (r.kind === 'gift') gifts += Number(r.amount) || 0;
+    }
+    return { followedAt, subTier, subAt, bits, gifts };
   }
 
   cleanup(retentionDays: number): void {

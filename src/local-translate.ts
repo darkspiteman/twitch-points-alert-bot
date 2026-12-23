@@ -178,7 +178,8 @@ export class LocalTranslatorPool {
     this.workerKey = '';
     this.buffer = '';
     if (child) {
-      try { child.stdin?.end(); } catch { /* */ }
+      try { child.stdin?.end(); child.stdin?.destroy(); } catch { /* */ }
+      try { child.stdout?.destroy(); child.stderr?.destroy(); } catch { /* */ }
       try { child.kill(); } catch { /* */ }
     }
     this.failAll(reason);

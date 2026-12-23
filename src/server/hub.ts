@@ -256,6 +256,7 @@ export class Hub implements OverlayTransport {
       type: 'play',
       item: {
         id: item.id, visual: item.visual, audio: item.audio, fallbackAudio: item.fallbackAudio ?? null, caption: item.caption, chromaKey: !!item.chromaKey,
+        alertMeta: item.alertMeta ?? null,
         volume: Math.max(0, Math.min(1, item.volume * (view.masterVolume / 100))),
         durationMs: effectiveDurationMs, maxDurationMs: view.maxDurationMs,
         tts: item.tts ? { url: item.tts.url, ms: item.tts.ms, volume: Math.max(0, Math.min(1, (view.ttsVolume ?? 100) / 100 * (view.masterVolume / 100))) } : null,

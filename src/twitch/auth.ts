@@ -35,6 +35,8 @@ export interface AuthOptions {
   getClientId: () => string;
   /** Нужно ли право управлять наградами (создание копий, статусы). */
   wantManage: () => boolean;
+  /** Явные обязательные права (например, для отдельного аккаунта бота чата). */
+  requiredScopes?: () => string[];
   /** Необязательные права (статистика): запрашиваются при входе, но без них вход не считается ошибкой. */
   optionalScopes?: () => string[];
   fetchFn?: FetchFn;
@@ -71,7 +73,7 @@ export class TwitchAuth extends EventEmitter {
   get scopes(): string[] { return this.tokens?.scopes ?? []; }
   hasScope(s: string): boolean { return this.scopes.includes(s) || (s === SCOPE_READ && this.scopes.includes(SCOPE_MANAGE)); }
 
-  requiredScopes(): string[] { return this.opts.wantManage() ? [SCOPE_MANAGE] : [SCOPE_READ]; }
+  requiredScopes(): string[] { return this.opts.requiredScopes ? this.opts.requiredScopes() : (this.opts.wantManage() ? [SCOPE_MANAGE] : [SCOPE_READ]); }
   /** Что просить при входе: обязательные права и необязательные (статистика). */
   requestedScopes(): string[] { return [...new Set([...this.requiredScopes(), ...(this.opts.optionalScopes?.() ?? [])])]; }
 

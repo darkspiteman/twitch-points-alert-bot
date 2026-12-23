@@ -163,6 +163,78 @@ export class HelixClient {
     return { total: Number(r.total) || 0, points: Number(r.points) || 0 };
   }
 
+  /** Информация о канале (название, игра, язык, теги). Право не нужно. */
+  async getChannelInfo(broadcasterId: string): Promise<HelixChannelInfo | null> {
+    const r = await this.request<{ data: Array<{ broadcaster_login?: string; broadcaster_name?: string; game_name?: string; title?: string; broadcaster_language?: string; tags?: string[] }> }>(
+      'GET', '/channels', { broadcaster_id: broadcasterId },
+    );
+    const ch = r.data?.[0];
+    if (!ch) return null;
+    return {
+      login: String(ch.broadcaster_login ?? ''),
+      name: String(ch.broadcaster_name ?? ''),
+      gameName: String(ch.game_name ?? ''),
+      title: String(ch.title ?? ''),
+      language: String(ch.broadcaster_language ?? ''),
+      tags: Array.isArray(ch.tags) ? ch.tags.map((t) => String(t)) : [],
+    };
+  }
+
+  /** Список активных подписчиков канала (право channel:read:subscriptions). */
+  async getSubscriptionsList(broadcasterId: string, maxPages = 10): Promise<{ total: number; points: number; items: HelixSubscription[] }> {
+    const items: HelixSubscription[] = [];
+    let total = 0;
+    let points = 0;
+    let after: string | undefined;
+    for (let i = 0; i < maxPages; i++) {
+      const r = await this.request<{
+        data: Array<{ user_id?: string; user_login?: string; user_name?: string; tier?: string; is_gift?: boolean; gifter_name?: string; gifter_login?: string; plan_name?: string }>;
+        total?: number; points?: number; pagination?: { cursor?: string };
+      }>('GET', '/subscriptions', { broadcaster_id: broadcasterId, first: '100', after });
+      total = Number(r.total) || total;
+      points = Number(r.points) || points;
+      for (const u of r.data ?? []) {
+        items.push({
+          userId: String(u.user_id ?? ''),
+          userLogin: String(u.user_login ?? ''),
+          userName: String(u.user_name || u.user_login || ''),
+          tier: String(u.tier ?? '1000'),
+          isGift: Boolean(u.is_gift),
+          gifterName: String(u.gifter_name || u.gifter_login || ''),
+          planName: String(u.plan_name ?? ''),
+        });
+      }
+      after = r.pagination?.cursor;
+      if (!after || !(r.data?.length)) break;
+    }
+    return { total, points, items };
+  }
+
+  /** Список последних фолловеров канала с датами (право moderator:read:followers). */
+  async getFollowersList(broadcasterId: string, maxPages = 2): Promise<{ total: number; items: HelixFollower[] }> {
+    const items: HelixFollower[] = [];
+    let total = 0;
+    let after: string | undefined;
+    for (let i = 0; i < maxPages; i++) {
+      const r = await this.request<{
+        data: Array<{ user_id?: string; user_login?: string; user_name?: string; followed_at?: string }>;
+        total?: number; pagination?: { cursor?: string };
+      }>('GET', '/channels/followers', { broadcaster_id: broadcasterId, first: '100', after });
+      total = Number(r.total) || total;
+      for (const u of r.data ?? []) {
+        items.push({
+          userId: String(u.user_id ?? ''),
+          userLogin: String(u.user_login ?? ''),
+          userName: String(u.user_name || u.user_login || ''),
+          followedAt: String(u.followed_at ?? ''),
+        });
+      }
+      after = r.pagination?.cursor;
+      if (!after || !(r.data?.length)) break;
+    }
+    return { total, items };
+  }
+
   /** Кто сейчас в чате (право moderator:read:chatters). Не больше maxPages × 1000 имён. */
   /** Метка в записи трансляции (нужен channel:manage:broadcast; только в эфире). */
   async createStreamMarker(userId: string, description: string): Promise<{ id: string; position_seconds: number }> {
@@ -175,11 +247,34 @@ export class HelixClient {
     await this.request<void>('POST', '/chat/shoutouts', { from_broadcaster_id: fromId, to_broadcaster_id: toId, moderator_id: fromId }, undefined, 3);
   }
 
-  /** Сообщение в чат канала от имени стримера (право user:write:chat). */
-  async sendChatMessage(broadcasterId: string, message: string): Promise<{ message_id: string; is_sent: boolean; drop_reason: { code: string; message: string } | null }> {
+  /** Сообщение в чат канала (право user:write:chat; senderId — стример или подключённый аккаунт бота). */
+  async sendChatMessage(broadcasterId: string, message: string, senderId = broadcasterId): Promise<{ message_id: string; is_sent: boolean; drop_reason: { code: string; message: string } | null }> {
     const r = await this.request<{ data: Array<{ message_id: string; is_sent: boolean; drop_reason: { code: string; message: string } | null }> }>('POST', '/chat/messages', undefined,
-      { broadcaster_id: broadcasterId, sender_id: broadcasterId, message: message.slice(0, 500) });
+      { broadcaster_id: broadcasterId, sender_id: senderId, message: message.slice(0, 500) });
     return r.data[0];
+  }
+
+  /** Цветное объявление в чате Twitch (/announce; право moderator:manage:announcements). */
+  async sendAnnouncement(broadcasterId: string, moderatorId: string, message: string, color: 'primary' | 'blue' | 'green' | 'orange' | 'purple' = 'primary'): Promise<void> {
+    await this.request<void>('POST', '/chat/announcements', { broadcaster_id: broadcasterId, moderator_id: moderatorId },
+      { message: message.slice(0, 500), color });
+  }
+
+  /** Удалить одно сообщение из чата Twitch (право moderator:manage:chat_messages). */
+  async deleteChatMessage(broadcasterId: string, moderatorId: string, messageId: string): Promise<void> {
+    await this.request<void>('DELETE', '/moderation/chat', { broadcaster_id: broadcasterId, moderator_id: moderatorId, message_id: messageId });
+  }
+
+  /** Выдать тайм-аут (durationSec > 0) или бан в чате Twitch (право moderator:manage:banned_users). */
+  async banOrTimeoutUser(broadcasterId: string, moderatorId: string, userId: string, durationSec: number, reason: string): Promise<void> {
+    const data: Record<string, unknown> = { user_id: userId, reason: reason.slice(0, 500) };
+    if (durationSec > 0) data.duration = Math.min(1_209_600, Math.max(1, Math.round(durationSec)));
+    await this.request<void>('POST', '/moderation/bans', { broadcaster_id: broadcasterId, moderator_id: moderatorId }, { data });
+  }
+
+  /** Разбанить или снять тайм-аут со зрителя в чате Twitch (право moderator:manage:banned_users). */
+  async unbanUser(broadcasterId: string, moderatorId: string, userId: string): Promise<void> {
+    await this.request<void>('DELETE', '/moderation/bans', { broadcaster_id: broadcasterId, moderator_id: moderatorId, user_id: userId });
   }
 
   async getChatters(broadcasterId: string, moderatorId: string, maxPages = 3): Promise<{ total: number; users: Array<{ login: string; name: string }> }> {
@@ -196,6 +291,31 @@ export class HelixClient {
     }
     return { total, users };
   }
+
+  private parseEmotes(data: Array<{ id?: string; name?: string }> | undefined): HelixEmote[] {
+    const out: HelixEmote[] = [];
+    for (const e of data ?? []) {
+      const id = String(e?.id ?? '').trim();
+      const name = String(e?.name ?? '').trim();
+      if (!name || !/^[A-Za-z0-9_-]{1,80}$/.test(id)) continue;
+      out.push({ id, name, url: `https://static-cdn.jtvnw.net/emoticons/v2/${encodeURIComponent(id)}/default/dark/2.0` });
+    }
+    return out;
+  }
+
+  /** Смайлы канала Twitch. Право не требуется. */
+  async getChannelEmotes(broadcasterId: string): Promise<HelixEmote[]> {
+    const r = await this.request<{ data?: Array<{ id?: string; name?: string }> }>(
+      'GET', '/chat/emotes', { broadcaster_id: broadcasterId },
+    );
+    return this.parseEmotes(r.data);
+  }
+
+  /** Глобальные смайлы Twitch. Право не требуется. */
+  async getGlobalEmotes(): Promise<HelixEmote[]> {
+    const r = await this.request<{ data?: Array<{ id?: string; name?: string }> }>('GET', '/chat/emotes/global');
+    return this.parseEmotes(r.data);
+  }
 }
 
 export interface HelixStream {
@@ -206,4 +326,36 @@ export interface HelixStream {
   game_name: string;
   viewer_count: number;
   started_at: string;
+}
+
+export interface HelixChannelInfo {
+  login: string;
+  name: string;
+  gameName: string;
+  title: string;
+  language: string;
+  tags: string[];
+}
+
+export interface HelixSubscription {
+  userId: string;
+  userLogin: string;
+  userName: string;
+  tier: string;
+  isGift: boolean;
+  gifterName: string;
+  planName: string;
+}
+
+export interface HelixFollower {
+  userId: string;
+  userLogin: string;
+  userName: string;
+  followedAt: string;
+}
+
+export interface HelixEmote {
+  id: string;
+  name: string;
+  url: string;
 }

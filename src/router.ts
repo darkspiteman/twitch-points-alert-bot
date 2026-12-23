@@ -8,6 +8,7 @@ import type { HelixClient } from './twitch/helix.ts';
 import type { ScopedLogger } from './logger.ts';
 import { tr, effectiveLang } from './i18n.ts';
 import { ttsPrepare } from './tts.ts';
+import { parseKlipyUrl, findCatalogMeme } from './meme-picker.ts';
 
 export const REDEMPTION_TYPE = 'channel.channel_points_custom_reward_redemption.add';
 export const REDEMPTION_VERSION = '1';
@@ -36,6 +37,10 @@ export interface RouterDeps {
   journal: (level: 'info' | 'warn' | 'error', type: string, message: string) => void;
   /** 2.2.0: действия в OBS, привязанные к наградам. */
   actions?: RewardActions;
+  /** 3.0.0: проверка безопасности текстового запроса зрителя при выборе мема (чёрный список и ссылки). */
+  checkSafeText?: (text: string, opts?: { blockLinks?: boolean }) => { ok: boolean; reason?: string };
+  /** 3.0.0: подсказка в чат, когда выбранный зрителем мем не нашёлся. */
+  onMemeMiss?: (userName: string, query: string, refunded: boolean) => void;
 }
 
 /** Что роутеру нужно от действий (src/actions.ts). */
@@ -169,11 +174,15 @@ export class RedemptionRouter extends EventEmitter {
     if ('error' in built) {
       set('failed', built.error);
       this.d.journal('error', 'media', `«${reward.title}»: ${built.error}`);
+      const canRefund = Boolean(this.manageableReward(reward.id));
       this.maybeCancel(reward, ev.id);
+      if (built.memeMiss && source !== 'recovery') this.d.onMemeMiss?.(who, built.query ?? '', canRefund);
       return 'failed';
     }
-    // 1.9.0: текст для озвучки сначала проверяет стример (в доке или на главной панели).
-    const review = built.item.ttsText ? this.needsReview(s.ttsReview, login, ev.id) : false;
+    // 1.9.0 / 3.0.0: текст для озвучки или выбранный зрителем мем (если включена проверка) сначала проверяет стример.
+    const reviewTts = built.item.ttsText ? this.needsReview(s.ttsReview, login, ev.id) : false;
+    const reviewMeme = Boolean(built.item.memePicked && reward.meme_review === 1);
+    const review = reviewTts || reviewMeme;
     const r = review ? this.d.queue.hold(built.item) : this.d.queue.enqueue(built.item);
     if (!r.ok) {
       set('skipped', r.reason);
@@ -182,8 +191,10 @@ export class RedemptionRouter extends EventEmitter {
       return 'skipped';
     }
     if (review) {
-      set('held', 'Ждёт проверки текста');
-      this.d.journal('info', 'redemption', `«${reward.title}» от ${who}: текст ждёт проверки — «Озвучить» или «Отклонить» в доке или на Пульте`);
+      set('held', reviewMeme ? 'Ждёт проверки мема' : 'Ждёт проверки текста');
+      this.d.journal('info', 'redemption', reviewMeme
+        ? `«${reward.title}» от ${who}: мем ждёт проверки — «Показать» или «Отклонить» в доке или на Эфире`
+        : `«${reward.title}» от ${who}: текст ждёт проверки — «Озвучить» или «Отклонить» в доке или на Эфире`);
       return 'held';
     }
     set('queued', '');
@@ -264,17 +275,19 @@ export class RedemptionRouter extends EventEmitter {
     return { id: m.id, url: `/media/${m.id}`, kind: m.kind, mime: m.mime };
   }
 
-  private buildItem(reward: RewardRow, ctx: { id: string; userName: string; userInput: string; source: PlayItem['source'] }): { item: PlayItem } | { error: string; noContent?: boolean } {
+  private buildItem(reward: RewardRow, ctx: { id: string; userName: string; userInput: string; source: PlayItem['source'] }): { item: PlayItem } | { error: string; noContent?: boolean; memeMiss?: boolean; query?: string } {
+    if (reward.meme_mode && reward.meme_mode !== 'off') return this.buildMemeItem(reward, ctx);
     const s = this.d.db.getSettings();
     // Озвучка текста зрителя (у теста — пример текста).
     const input = ctx.userInput.trim() || (ctx.source === 'test' ? this.t('Это проверка озвучки текста зрителя') : '');
     // Озвучка выключена в доке/настройках (например, стример отошёл) — играет только медиа награды.
-    const prep = reward.tts === 1 && input && s.ttsEnabled
+    const ttsOn = s.ttsEnabled && s.modules.tts;
+    const prep = reward.tts === 1 && input && ttsOn
       ? ttsPrepare(ctx.userName, input, { template: s.ttsTemplate, templateEn: s.ttsTemplateEn, viewerVoice: s.ttsViewerVoice, maxChars: s.ttsMaxChars, filter: s.ttsFilter, bannedWords: s.ttsBannedWords })
       : null;
     const speech = prep?.text ?? '';
     const noMedia = !reward.media_id && !reward.video_id && !reward.sound_id;
-    if (noMedia && !speech) return { noContent: true, error: reward.tts === 1 ? (s.ttsEnabled ? 'Зритель не написал текст для озвучки, а медиафайл для награды не выбран' : 'Озвучка выключена, а медиафайл для награды не выбран') : 'Для награды не выбран медиафайл' };
+    if (noMedia && !speech) return { noContent: true, error: reward.tts === 1 ? (ttsOn ? 'Зритель не написал текст для озвучки, а медиафайл для награды не выбран' : 'Озвучка выключена, а медиафайл для награды не выбран') : 'Для награды не выбран медиафайл' };
     const load = (id: string | null, label: string): { ref: MediaRef | null; err: string | null } => {
       if (!id) return { ref: null, err: null };
       const m = this.d.db.getMedia(id);
@@ -321,6 +334,78 @@ export class RedemptionRouter extends EventEmitter {
         userInput: ctx.userInput, visual, audio, volume: Math.max(0, Math.min(100, reward.volume)) / 100, durationMs: reward.duration_ms,
         delayMs: reward.delay_ms, caption: caption || null, chromaKey: reward.chroma_key === 1 && visual?.kind === 'video' && !visual.remote,
         fallbackAudio, ttsText: speech || null, ttsLang: prep?.lang, ttsAlias: prep?.alias ?? null, source: ctx.source, createdAt: Date.now(),
+      },
+    };
+  }
+
+  /** 3.0.0: сборка элемента очереди, когда мем выбирает зритель (каталог Медиатеки / ссылка klipy.com / поиск в Klipy). */
+  private buildMemeItem(reward: RewardRow, ctx: { id: string; userName: string; userInput: string; source: PlayItem['source'] }): { item: PlayItem } | { error: string; memeMiss?: boolean; query?: string } {
+    const s = this.d.db.getSettings();
+    const mode = reward.meme_mode;
+    const catalog = this.d.db.catalogMedia();
+    const rawInput = ctx.userInput.trim();
+    const input = rawInput || (ctx.source === 'test' ? (catalog.length ? '1' : 'cat') : '');
+    if (!input) return { error: 'Зритель не написал название мема, номер или ссылку', memeMiss: true, query: '' };
+
+    let visual: MediaRef | null = null;
+    let audio: MediaRef | null = null;
+    let memeSearch: PlayItem['memeSearch'] = null;
+    const extraSound = (() => {
+      if (!reward.sound_id) return null;
+      const m = this.d.db.getMedia(reward.sound_id);
+      return m && m.kind === 'audio' ? this.ref(m) : null;
+    })();
+    const wantVisual = reward.play_mode !== 'audio' && !s.audioOnly;
+
+    const klipyLink = parseKlipyUrl(input);
+    if (klipyLink) {
+      if (mode === 'catalog') return { error: 'В этой награде можно выбрать только мем из каталога', memeMiss: true, query: input };
+      if (this.d.checkSafeText) {
+        const chk = this.d.checkSafeText(klipyLink.slug.replace(/[-_]+/g, ' '), { blockLinks: false });
+        if (!chk.ok) return { error: 'Запрос мема не прошёл проверку безопасности' };
+      }
+      if (!wantVisual) return { error: 'Видео выключено — онлайн-мем Klipy не может быть показан' };
+      visual = { id: 'klipy-link', url: '', kind: klipyLink.type === 'clips' ? 'video' : 'image', mime: '', remote: `${klipyLink.type}/${klipyLink.slug}` };
+      if (klipyLink.type !== 'clips') audio = extraSound;
+    } else {
+      const hit = (mode === 'catalog' || mode === 'both') ? findCatalogMeme(catalog, input) : null;
+      if (hit) {
+        const ref = this.ref(hit.media);
+        if (!ref) return { error: unplayable(hit.media) };
+        if (ref.kind === 'audio') {
+          audio = ref;
+        } else if (wantVisual) {
+          visual = ref;
+          audio = extraSound;
+        } else if (ref.kind === 'video') {
+          audio = { ...ref, kind: 'audio' };
+        } else {
+          audio = extraSound;
+          if (!audio) return { error: 'Видео выключено, а у выбранного мема нет звука' };
+        }
+      } else if (mode === 'catalog') {
+        return { error: `Мем «${input.slice(0, 40)}» не найден в каталоге`, memeMiss: true, query: input };
+      } else {
+        if (this.d.checkSafeText) {
+          const chk = this.d.checkSafeText(input, { blockLinks: true });
+          if (!chk.ok) return { error: 'Запрос мема не прошёл проверку безопасности' };
+        }
+        if (!wantVisual) return { error: 'Видео выключено — поиск мемов Klipy недоступен' };
+        memeSearch = { query: input.slice(0, 100), format: reward.meme_klipy_type || 'clips_or_gifs' };
+        audio = extraSound;
+      }
+    }
+
+    const showCaption = s.showCaption && reward.show_caption === 1;
+    const caption = showCaption
+      ? s.captionTemplate.replaceAll('{user}', ctx.userName).replaceAll('{reward}', reward.title).replaceAll('{input}', input).replaceAll('{cost}', String(reward.cost)).trim()
+      : null;
+    return {
+      item: {
+        id: ctx.id, redemptionId: ctx.source === 'test' ? null : ctx.id, rewardId: reward.id, rewardTitle: reward.title, userName: ctx.userName,
+        userInput: input, visual, audio, volume: Math.max(0, Math.min(100, reward.volume)) / 100, durationMs: reward.duration_ms,
+        delayMs: reward.delay_ms, caption: caption || null, chromaKey: reward.chroma_key === 1 && visual?.kind === 'video' && !visual.remote,
+        fallbackAudio: null, ttsText: null, memeSearch, memePicked: true, source: ctx.source, createdAt: Date.now(),
       },
     };
   }

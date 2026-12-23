@@ -112,6 +112,8 @@ export class ObsClient extends EventEmitter {
   version = '';
   /** Микрофоны: имя → состояние. Список обновляется раз в ~30 с, выключение — сразу по событию OBS. */
   private micMap = new Map<string, { kind: string; muted: boolean; volume: number; active: boolean; lastSound: number; lastMeter: number }>();
+  /** 3.0.0: мгновенные уровни всех аудио-источников OBS для микшера «Студии». */
+  private allMeters = new Map<string, { peak: number; at: number }>();
 
   constructor(opts: ObsClientOptions) {
     super();
@@ -128,6 +130,16 @@ export class ObsClient extends EventEmitter {
       name, muted: m.muted, volume: m.volume, active: m.active,
       silentMs: m.lastMeter && now - m.lastMeter < 10_000 ? now - m.lastSound : null,
     }));
+  }
+  /** 3.0.0: текущие пиковые уровни (0..1) всех аудио-входов OBS, обновлявшихся последние 3 с. */
+  getAudioLevels(): Record<string, number> {
+    if (this._state !== 'ok') return {};
+    const now = Date.now();
+    const out: Record<string, number> = {};
+    for (const [name, m] of this.allMeters) {
+      if (now - m.at <= 3000) out[name] = m.peak;
+    }
+    return out;
   }
   get message(): string { return this._message; }
 
@@ -165,6 +177,7 @@ export class ObsClient extends EventEmitter {
     for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(new Error('closed')); }
     this.pending.clear();
     this.micMap.clear();
+    this.allMeters.clear();
     const ws = this.ws;
     this.ws = null;
     if (ws) { ws.removeAllListeners(); ws.on('error', () => {}); try { ws.terminate(); } catch { /* */ } }
@@ -280,13 +293,16 @@ export class ObsClient extends EventEmitter {
   private onMeters(ed: { inputs?: Array<{ inputName?: string; inputLevelsMul?: number[][] }> }): void {
     const now = Date.now();
     for (const inp of ed.inputs ?? []) {
-      const m = this.micMap.get(String(inp.inputName ?? ''));
-      if (!m) continue;
-      if (!m.lastMeter) m.lastSound = now;
-      m.lastMeter = now;
+      const name = String(inp.inputName ?? '');
+      if (!name) continue;
       // [магнитуда, пик, пик на входе] по каналам; «пик на входе» — до ползунка громкости.
       let peak = 0;
       for (const ch of inp.inputLevelsMul ?? []) peak = Math.max(peak, Number(ch?.[2] ?? ch?.[1]) || 0);
+      this.allMeters.set(name, { peak: Math.min(1, Math.max(0, peak)), at: now });
+      const m = this.micMap.get(name);
+      if (!m) continue;
+      if (!m.lastMeter) m.lastSound = now;
+      m.lastMeter = now;
       if (peak > SILENCE_MUL) m.lastSound = now;
     }
   }

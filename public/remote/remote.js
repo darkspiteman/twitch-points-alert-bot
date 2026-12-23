@@ -110,11 +110,15 @@ async function update(command) {
     el('draft').placeholder = t('Написать в чат…', 'Write a message…');
     renderStream(state.stream || {});
     renderQueue(state);
+    const mods = state.modules || {};
+    el('moment').hidden = mods.moments === false;
     button(el('moment'), t('★ Момент!', '★ Mark moment'), 'moment');
     el('queue').textContent = t('В очереди', 'Queued') + ' · ' + state.count;
     button(el('pause'), state.paused ? t('Продолжить', 'Resume') : t('Приостановить', 'Pause'), state.paused ? 'queue/resume' : 'queue/pause');
     button(el('skip'), t('Пропустить', 'Skip'), 'queue/skip');
-    el('obs').textContent = t('Действия OBS', 'OBS actions');
+    el('obs').hidden = mods.actions === false;
+    el('actions').hidden = mods.actions === false;
+    el('obs').textContent = t('Действия OBS / Streamlabs', 'OBS / Streamlabs actions');
     const actions = JSON.stringify(state.actions);
     if (actions !== lastActions) {
       el('actions').replaceChildren(...state.actions.map(action => {
@@ -162,7 +166,7 @@ async function readChat() {
         row.append(badge, ' ');
         row.append(author, ' — ');
         for (const part of message.parts?.length ? message.parts : [{ t: message.text }]) {
-          if (!/^https:\/\/(?:files\.kick\.com\/emotes\/|images\.live\.vkvideo\.ru\/smile\/|static-cdn\.jtvnw\.net\/)/.test(part.e || '')) {
+          if (!/^https:\/\/(?:files\.kick\.com\/emotes\/|images\.live\.vkvideo\.ru\/smile\/|static-cdn\.jtvnw\.net\/|cdn\.7tv\.app\/emote\/|cdn\.betterttv\.net\/emote\/|cdn\.frankerfacez\.com\/emote\/)/.test(part.e || '')) {
             row.append(part.t);
             continue;
           }

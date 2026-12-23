@@ -17,6 +17,7 @@ export interface ChatMessage {
   id: string;
   platform: ChatPlatform;
   userId: string;
+  login?: string;
   user: string;
   /** Цвет ника (#rrggbb) или ''. */
   color: string;
@@ -129,6 +130,7 @@ export function parseTwitchChat(ev: TwitchChatEvent, now = Date.now()): ChatMess
   const bits = Number(ev.cheer?.bits) || 0;
   return {
     id: String(ev.message_id), platform: 'twitch', userId: String(ev.chatter_user_id ?? ''),
+    ...(ev.chatter_user_login ? { login: String(ev.chatter_user_login).toLowerCase() } : {}),
     user: String(ev.chatter_user_name || ev.chatter_user_login || ''), color: /^#[0-9a-f]{6}$/i.test(String(ev.color ?? '')) ? String(ev.color) : '',
     badges, parts, text, ts: now, kind: bits ? 'paid' : 'msg', ...(bits ? { amount: `${bits} bits` } : {}),
   };

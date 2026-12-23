@@ -270,7 +270,8 @@
   function renderMoments() {
     var box = document.getElementById('moments');
     var M = data.moments || { button: false, count: 0 };
-    box.hidden = hidden.indexOf('moments') >= 0 || !M.button;
+    var mods = data.modules || {};
+    box.hidden = hidden.indexOf('moments') >= 0 || mods.moments === false || !M.button;
     if (box.hidden) { momentsSig = ''; return; }
     var sig = JSON.stringify([M.count, S.lang()]);
     if (sig === momentsSig) return;
@@ -299,7 +300,8 @@
   function renderActions() {
     var box = document.getElementById('actions');
     var A = data.actions || { buttons: [], runs: [] };
-    box.hidden = hidden.indexOf('actions') >= 0 || (!A.buttons.length && !A.runs.length);
+    var mods = data.modules || {};
+    box.hidden = hidden.indexOf('actions') >= 0 || mods.actions === false || (!A.buttons.length && !A.runs.length);
     if (box.hidden) { actionsSig = ''; return; }
     var sig = JSON.stringify([A, S.lang()]);
     if (sig === actionsSig) return;
@@ -337,7 +339,8 @@
   function renderCounters() {
     var box = document.getElementById('counters');
     var list = data.counters || [];
-    box.hidden = hidden.indexOf('counters') >= 0;
+    var mods = data.modules || {};
+    box.hidden = hidden.indexOf('counters') >= 0 || mods.counters === false;
     if (box.hidden) { countersSig = ''; return; }
     var sig = JSON.stringify([list, S.lang()]);
     if (sig === countersSig) return;
@@ -370,13 +373,14 @@
       case 'resub': return t('f_resub', [f.n || 1]);
       case 'gift': return t('f_gift', [f.n || 1]);
       case 'raid': return t('f_raid', [S.num(f.n || 0)]);
+      case 'cheer': return t('f_cheer', [S.num(f.n || 0)]) + (f.text ? ' — ' + f.text : '');
       case 'join': return f.first ? t('f_joinFirst') : f.n > 1 ? t('f_joinN', [f.n]) : t('f_join');
       case 'redeem': return '— ' + (f.text || '');
       case 'marker': return t('f_marker') + ' · ' + S.duration((f.n || 0) * 1000);
     }
     return '';
   }
-  var FEED_ICON = { follow: 'followers', sub: 'subs', resub: 'subs', gift: 'subPoints', raid: 'viewers', join: 'chatters', redeem: 'reward', marker: 'session' };
+  var FEED_ICON = { follow: 'followers', sub: 'subs', resub: 'subs', gift: 'subPoints', raid: 'viewers', cheer: 'subPoints', join: 'chatters', redeem: 'reward', marker: 'session' };
 
   function shoutoutButton(f) {
     var b = iconButton(t('so'), t('soTitle'), function () {
@@ -510,15 +514,25 @@
 
   // ---------------- Меню ⚙ ----------------
 
-  function checkbox(label, checked, onChange) {
-    var lab = el('label');
-    var cb = document.createElement('input');
-    cb.type = 'checkbox';
-    cb.checked = checked;
-    cb.addEventListener('change', function () { onChange(cb.checked); });
-    lab.appendChild(cb);
-    lab.appendChild(document.createTextNode(' ' + label));
-    return lab;
+  function menuToggle(label, checked, onChange) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'menu-row' + (checked ? ' on' : '');
+    btn.setAttribute('role', 'switch');
+    btn.setAttribute('aria-checked', checked ? 'true' : 'false');
+    var lbl = el('span', 'ml', label);
+    var sw = el('span', 'menu-switch');
+    sw.setAttribute('aria-hidden', 'true');
+    btn.appendChild(lbl);
+    btn.appendChild(sw);
+    btn.addEventListener('click', function () {
+      var next = !checked;
+      checked = next;
+      btn.classList.toggle('on', next);
+      btn.setAttribute('aria-checked', next ? 'true' : 'false');
+      onChange(next);
+    });
+    return btn;
   }
 
   function toggleHidden(id, show) {
@@ -532,14 +546,14 @@
     var m = document.getElementById('tiles-menu');
     while (m.firstChild) m.removeChild(m.firstChild);
     m.appendChild(el('div', 'menu-title', t('tiles')));
-    TILE_IDS.forEach(function (id) { m.appendChild(checkbox(t(id), hidden.indexOf(id) < 0, function (on) { toggleHidden(id, on); })); });
+    TILE_IDS.forEach(function (id) { m.appendChild(menuToggle(t(id), hidden.indexOf(id) < 0, function (on) { toggleHidden(id, on); })); });
     m.appendChild(el('div', 'menu-title', t('sections')));
-    SECTION_IDS.forEach(function (id) { m.appendChild(checkbox(t('sec_' + id), hidden.indexOf(id) < 0, function (on) { toggleHidden(id, on); })); });
+    SECTION_IDS.forEach(function (id) { m.appendChild(menuToggle(t('sec_' + id), hidden.indexOf(id) < 0, function (on) { toggleHidden(id, on); })); });
     var mics = (data && data.stats.obs.mics) || [];
     m.appendChild(el('div', 'menu-title', t('micWatch')));
     if (!mics.length) m.appendChild(el('div', 'menu-empty', t(data && data.stats && data.stats.obs && data.stats.obs.app === 'streamlabs' ? 'sl_micNone' : 'micNone')));
     mics.forEach(function (mic) {
-      m.appendChild(checkbox(mic.name, micIgnore.indexOf(mic.name) < 0, function (on) {
+      m.appendChild(menuToggle(mic.name, micIgnore.indexOf(mic.name) < 0, function (on) {
         micIgnore = micIgnore.filter(function (x) { return x !== mic.name; });
         if (!on) micIgnore.push(mic.name);
         save('tab-stats-mic-ignore', micIgnore);

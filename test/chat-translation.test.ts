@@ -23,7 +23,7 @@ test('incoming opt-in annotates dock/phone for all platforms, posts Twitch with 
   app.chat.add(message('twitch', 'Good morning'));
   await settle();
   assert.equal(calls.length, 0);
-  app.db.updateSettings({ chatAutoTranslate: true, language: 'ru', chatKick: true, chatVk: true, chatYoutube: true });
+  app.db.updateSettings({ chatAutoTranslate: true, chatAutoTranslatePostToChat: true, language: 'ru', chatKick: true, chatVk: true, chatYoutube: true });
   t.mock.getter(app.auth, 'user', () => ({ id: 'owner', login: 'streamer' }));
   t.mock.getter(app.youtubeAuth, 'channelId', () => 'owner');
   for (const platform of ['twitch', 'youtube'] as const) {
@@ -43,9 +43,8 @@ test('incoming opt-in annotates dock/phone for all platforms, posts Twitch with 
   app.chat.add(m2);
   await settle();
   assert.equal(m2.translation, '[RU перевод] Привет!');
-  assert.deepEqual(sent.mock.calls.map(c => c.arguments), [
+  assert.deepEqual(sent.mock.calls.map(c => c.arguments.slice(0, 2)), [
     ['[RU · @Viewer] Привет!', { twitch: true, youtube: false }],
-    ['[RU перевод] Привет!', { twitch: false, youtube: true }],
     ['[RU · @Alex] Привет!', { twitch: true, youtube: false }],
   ]);
   app.db.updateSettings({ language: 'en' });
@@ -57,7 +56,7 @@ test('incoming opt-in annotates dock/phone for all platforms, posts Twitch with 
   assert.deepEqual(await app.translateChatDraft('Hello there'), { text: 'Привет!' });
   assert.deepEqual(await app.translateChatDraft('Включаю Elden Ring'), { text: 'Hello!' });
   await assert.rejects(app.translateChatDraft('😀'));
-  assert.equal(sent.mock.callCount(), 3);
+  assert.equal(sent.mock.callCount(), 2);
 
   // Slur / banned-word guard: translation containing prohibited language is hidden in dock and never sent to chat.
   app.db.updateSettings({ language: 'ru', ttsBannedWords: 'секретка' });

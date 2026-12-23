@@ -1,15 +1,21 @@
 import { IncomingTranslations, checkSafeTranslation, translateDraft } from './chat-translation.ts';
 import { stopLocalTranslator, translateLocal } from './local-translate.ts';
 import { TranslationInstaller } from './translation-installer.ts';
+import { ChatBot, type AnnounceColor } from './chat-bot.ts';
+import { ChatModerator, checkModeratedText, formatStreamAnnounce } from './chat-moderation.ts';
+import { ChatEmoteCatalog, applyEmotesToParts } from './chat-emotes.ts';
+import { MemeChatHelper } from './meme-picker.ts';
+import { StreamAlerts, KIND_TO_EVENT_TYPE, type StreamAlertKind } from './stream-alerts.ts';
+import { ObsStudioController } from './obs-studio.ts';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { Db } from './db.ts';
 import { Logger, type ScopedLogger } from './logger.ts';
-import { type Paths, APP_VERSION, APP_ROOT, UPDATE_REPO, SECRET_SETTINGS, ENC_PREFIX } from './config.ts';
+import { type Paths, APP_VERSION, APP_ROOT, UPDATE_REPO, SECRET_SETTINGS, ENC_PREFIX, type ModuleKey } from './config.ts';
 import { type SecureStore, type Protector, TestProtector } from './secure-store.ts';
 import { TwitchAuth, type FetchFn, SCOPE_MANAGE } from './twitch/auth.ts';
-import { HelixClient, HelixError, type HelixReward } from './twitch/helix.ts';
+import { HelixClient, HelixError, type HelixReward, type HelixChannelInfo, type HelixSubscription, type HelixFollower } from './twitch/helix.ts';
 import { EventSubClient } from './twitch/eventsub.ts';
 import { PlaybackQueue } from './queue.ts';
 import { MediaLibrary } from './media.ts';
@@ -23,8 +29,8 @@ import { Updater } from './update.ts';
 import { writeLoader } from './overlay-loader.ts';
 import type { Transport } from './net/safe-download.ts';
 import { type Lang, effectiveLang, localize, tr } from './i18n.ts';
-import { StreamStats, STATS_SCOPES, STATS_EVENTS, STATS_EVENT_TYPES, SCOPE_MARKERS, SCOPE_SHOUTOUTS, KNOWN_BOTS, type StreamSummary } from './stats.ts';
-import { ChatBuffer, CHAT_SCOPES, CHAT_EVENTS, CHAT_EVENT_TYPES, SCOPE_CHAT_READ, SCOPE_CHAT_WRITE, applyTwitchChatEvent, hasOtherPlatformLink, onScreen, type ChatMessage, type ChatPlatform } from './chat.ts';
+import { StreamStats, STATS_SCOPES, STATS_EVENTS, STATS_EVENT_TYPES, SCOPE_FOLLOWERS, SCOPE_SUBS, SCOPE_MARKERS, SCOPE_SHOUTOUTS, SCOPE_BITS, KNOWN_BOTS, type StreamSummary } from './stats.ts';
+import { ChatBuffer, CHAT_SCOPES, CHAT_EVENTS, CHAT_EVENT_TYPES, SCOPE_CHAT_READ, SCOPE_CHAT_WRITE, parseTwitchChat, applyTwitchChatEvent, hasOtherPlatformLink, onScreen, type ChatMessage, type ChatPlatform } from './chat.ts';
 import { YouTubeAuth, YouTubeChat, quotaDay } from './youtube.ts';
 import { KickChat } from './kick-chat.ts';
 import { VkLiveChat } from './vk-live-chat.ts';
@@ -45,6 +51,10 @@ import { Moments, SCOPE_CLIPS } from './moments.ts';
 
 import { RemoteStore } from './remote-store.ts';
 import { RemoteLan } from './server/remote.ts';
+
+export const SCOPE_BOT_ANNOUNCE = 'moderator:manage:announcements';
+export const SCOPE_MOD_CHAT = 'moderator:manage:chat_messages';
+export const SCOPE_MOD_BANS = 'moderator:manage:banned_users';
 
 export interface AppOptions {
   chatTranslate?: typeof translateLocal;
@@ -114,6 +124,8 @@ export class App extends EventEmitter {
   readonly log: ScopedLogger;
   readonly auth: TwitchAuth;
   readonly helix: HelixClient;
+  readonly botAuth: TwitchAuth;
+  readonly botHelix: HelixClient;
   readonly translationInstaller: TranslationInstaller;
   readonly eventsub: EventSubClient;
   readonly queue: PlaybackQueue;
@@ -125,10 +137,15 @@ export class App extends EventEmitter {
   readonly piper: PiperInstaller;
   readonly updater: Updater;
   readonly stats: StreamStats;
+  readonly studio: ObsStudioController;
+  readonly streamAlerts: StreamAlerts;
   readonly counters: Counters;
   readonly telegram: Telegram;
-  /** 2.1.0: общий чат (в памяти), вход в YouTube и опрос чата YouTube. */
   readonly chat: ChatBuffer;
+  readonly chatBot: ChatBot;
+  readonly chatMod: ChatModerator;
+  readonly chatEmotes: ChatEmoteCatalog;
+  readonly memeChat: MemeChatHelper;
   readonly youtubeAuth: YouTubeAuth;
   readonly youtube: YouTubeChat;
   private stopping = false;
@@ -150,6 +167,10 @@ export class App extends EventEmitter {
   private readonly bootAt = Date.now();
   private seenNotifications = new Set<string>();
   private revocationTimer: NodeJS.Timeout | null = null;
+  private twitchChannelCache: { at: number; userId: string; data: { live: boolean; viewers: number; startedAt: string; channel: HelixChannelInfo | null; subs: { available: boolean; total: number; points: number; tiers: { t1: number; t2: number; t3: number; gifts: number }; items: Array<HelixSubscription & { isSelf: boolean }> }; followers: { available: boolean; total: number; items: HelixFollower[] }; missingScopes: string[]; errors: string[] } } | null = null;
+  private twitchEmotesCache: { userId: string; at: number; channel: Array<{ code: string; url: string }>; global: Array<{ code: string; url: string }> } | null = null;
+  private translatePostRecent = new Map<string, number>();
+  private translateUserLast = new Map<string, number>();
   initialSync: Promise<unknown> = Promise.resolve();
 
   constructor(opts: AppOptions) {
@@ -165,9 +186,31 @@ export class App extends EventEmitter {
       store: opts.store, log: opts.logger.child('auth'), fetchFn: opts.fetchFn, idBase: opts.idBase,
       getClientId: () => this.db.getSettings().clientId,
       wantManage: () => this.db.getSettings().allowManageRewards,
-      optionalScopes: () => [...STATS_SCOPES, ...CHAT_SCOPES, SCOPE_CLIPS],
+      optionalScopes: () => [...STATS_SCOPES, ...CHAT_SCOPES, SCOPE_CLIPS, SCOPE_BOT_ANNOUNCE, SCOPE_MOD_CHAT, SCOPE_MOD_BANS],
     });
     this.helix = new HelixClient(this.auth, opts.logger.child('helix'), { fetchFn: opts.fetchFn, base: opts.helixBase });
+    const botProt = () => this.opts.protector ?? new TestProtector();
+    const botStore: SecureStore = {
+      load: async () => {
+        const raw = this.db.getMeta('twitch_bot_tokens');
+        if (!raw || !raw.startsWith(ENC_PREFIX)) return null;
+        try { return await botProt().unprotect(raw.slice(ENC_PREFIX.length)); } catch { return null; }
+      },
+      save: async (json: string) => {
+        this.db.setMeta('twitch_bot_tokens', ENC_PREFIX + await botProt().protect(json));
+      },
+      clear: async () => {
+        this.db.setMeta('twitch_bot_tokens', '');
+      },
+    };
+    this.botAuth = new TwitchAuth({
+      store: botStore, log: opts.logger.child('bot-auth'), fetchFn: opts.fetchFn, idBase: opts.idBase,
+      getClientId: () => this.db.getSettings().clientId,
+      wantManage: () => false,
+      requiredScopes: () => [SCOPE_CHAT_WRITE],
+      optionalScopes: () => [SCOPE_BOT_ANNOUNCE, SCOPE_MOD_CHAT, SCOPE_MOD_BANS],
+    });
+    this.botHelix = new HelixClient(this.botAuth, opts.logger.child('bot-helix'), { fetchFn: opts.fetchFn, base: opts.helixBase });
     this.translationInstaller = new TranslationInstaller((message) => this.log.warn(message));
     this.media = new MediaLibrary(this.db, opts.paths.mediaDir);
 
@@ -213,6 +256,8 @@ export class App extends EventEmitter {
       broadcasterId: () => this.auth.user?.id || null,
       journal: (l, t, m) => this.journal(l, t, m),
       actions: this.actions,
+      checkSafeText: (text, o) => checkModeratedText(text, { extraWords: [this.db.getSettings().ttsBannedWords, this.chatMod.settings().slurs.customWords].filter(Boolean).join(','), blockLinks: o?.blockLinks ?? true }),
+      onMemeMiss: (user, query, refunded) => this.memeChat.notifyMiss(user, query, refunded),
     });
 
     this.stats = new StreamStats({
@@ -247,6 +292,93 @@ export class App extends EventEmitter {
     this.telegram = new Telegram({ fetchFn: opts.fetchFn, base: opts.telegramBase });
 
     this.chat = new ChatBuffer();
+    this.chatEmotes = new ChatEmoteCatalog({ log: opts.logger.child('emotes'), fetchFn: opts.fetchFn });
+    this.chatBot = new ChatBot({
+      log: opts.logger.child('chatbot'),
+      journal: (l, t, m) => this.journal(l, t, m),
+      sendChat: async (text, to, announceColor) => {
+        const { results } = await this.sendChat(text, to, 'bot', announceColor, { allowOtherPlatformLink: true });
+        const failed = results.find((r) => !r.ok);
+        if (failed) throw new Error(failed.error || 'Не удалось отправить сообщение в чат');
+      },
+      load: () => this.db.getMeta('chatbot'),
+      save: (json) => this.db.setMeta('chatbot', json),
+      isLive: () => this.stats.isLive(),
+      streamInfo: () => {
+        const sv = this.stats.view();
+        const sess = this.stats.sessionInfo();
+        return { channel: this.auth.user?.login ?? '', title: sv.title || '', game: sv.game || '', startedAt: sess?.startedAt ?? null };
+      },
+      isBotUser: (m) => Boolean(m.platform === 'twitch' && this.botAuth.user?.id && m.userId === this.botAuth.user.id),
+      lang: () => this.lang,
+    });
+    this.chatMod = new ChatModerator({
+      log: opts.logger.child('mod'),
+      journal: (l, t, m) => this.journal(l, t, m),
+      load: () => this.db.getMeta('chat_moderation'),
+      save: (json) => this.db.setMeta('chat_moderation', json),
+      deleteMessage: async (msgId, opts) => {
+        const owner = this.auth.user;
+        if (!owner?.id || this.auth.state.status !== 'ok') throw new Error('Не выполнен вход в Twitch');
+        if (opts?.asBroadcaster) {
+          if (!this.auth.hasScope(SCOPE_MOD_CHAT)) throw new Error('Нет права удалять сообщения в чате Twitch');
+          await this.helix.deleteChatMessage(owner.id, owner.id, msgId);
+        } else {
+          const mod = this.twitchModerator(SCOPE_MOD_CHAT);
+          if (!mod) throw new Error('Нет права удалять сообщения в чате Twitch');
+          try { await mod.helix.deleteChatMessage(owner.id, mod.moderatorId, msgId); }
+          catch (e) {
+            if (mod.isBot && this.auth.hasScope(SCOPE_MOD_CHAT)) await this.helix.deleteChatMessage(owner.id, owner.id, msgId);
+            else throw e;
+          }
+        }
+        this.chat.remove('twitch', [msgId]);
+        this.db.markTwitchChatDeleted([msgId]);
+      },
+      timeoutUser: async (userId, durationSec, reason) => {
+        const owner = this.auth.user;
+        if (!owner?.id || this.auth.state.status !== 'ok') throw new Error('Не выполнен вход в Twitch');
+        const mod = this.twitchModerator(SCOPE_MOD_BANS);
+        if (!mod) throw new Error('Нет права выдавать тайм-аут в чате Twitch');
+        await mod.helix.banOrTimeoutUser(owner.id, mod.moderatorId, userId, durationSec, reason);
+        this.chat.removeUser('twitch', userId);
+        this.db.markTwitchChatUserDeleted(userId);
+      },
+      sendChat: async (text) => {
+        const { results } = await this.sendChat(text, { twitch: true, youtube: false }, 'bot');
+        const failed = results.find((r) => !r.ok);
+        if (failed) throw new Error(failed.error || 'Не удалось отправить сообщение в чат');
+      },
+      isBotUser: (m) => Boolean(m.platform === 'twitch' && this.botAuth.user?.id && m.userId === this.botAuth.user.id),
+      lang: () => this.lang,
+    });
+    this.memeChat = new MemeChatHelper({
+      catalog: () => this.db.catalogMedia(),
+      hasKlipyReward: () => this.db.listRewards().some((r) => r.bot_enabled === 1 && (r.meme_mode === 'klipy' || r.meme_mode === 'both')),
+      hasAnyMemeReward: () => this.db.listRewards().some((r) => r.bot_enabled === 1 && r.meme_mode && r.meme_mode !== 'off'),
+      lang: () => this.lang,
+      sendChat: (text) => this.sendChat(text, { twitch: true, youtube: false }, 'bot'),
+    });
+    this.studio = new ObsStudioController({
+      obs: this.stats.obs,
+      getStreamApp: () => this.db.getSettings().streamApp,
+      getObsConfigDir: () => this.db.getSettings().obsConfigDir,
+      log: opts.logger.child('studio'),
+    });
+    this.streamAlerts = new StreamAlerts({
+      db: this.db,
+      media: this.media,
+      queue: this.queue,
+      log: opts.logger.child('stream-alerts'),
+      journal: (l, t, m) => this.journal(l, t, m),
+      sendChat: async (text, o) => {
+        const { results } = await this.sendChat(text, { twitch: true, youtube: false }, 'bot', o.announce ? o.announceColor : 'off');
+        const failed = results.find((r) => !r.ok);
+        if (failed) throw new Error(failed.error || 'Не удалось отправить сообщение в чат');
+      },
+      isLive: () => this.stats.isLive(),
+      lang: () => this.lang,
+    });
     const prot = () => this.opts.protector ?? new TestProtector();
     this.youtubeAuth = new YouTubeAuth({
       log: opts.logger.child('youtube'), fetchFn: opts.fetchFn, oauthBase: opts.googleOauthBase, apiBase: opts.youtubeApiBase,
@@ -259,8 +391,8 @@ export class App extends EventEmitter {
     this.youtube = new YouTubeChat({
       auth: this.youtubeAuth, log: opts.logger.child('youtube'),
       enabled: () => this.db.getSettings().chatYoutube,
-      wanted: () => this.hub.chatClientCount > 0 || this.db.getSettings().chatAutoTranslate,
-      onMessage: (m) => { this.chat.add(m); },
+      wanted: () => this.moduleOn('multichat') && (this.hub.chatClientCount > 0 || this.db.getSettings().chatAutoTranslate),
+      onMessage: (m) => { this.chat.add(this.decorateChatMessage(m)); },
       onDelete: (id) => this.chat.remove('youtube', [id]),
       onBan: (cid) => this.chat.removeUser('youtube', cid),
       units: { load: () => this.youtubeUnits(), add: (n) => this.spendYoutube(n) },
@@ -289,7 +421,7 @@ export class App extends EventEmitter {
     });
 
     const incomingChat = {
-      onMessage: (m: ChatMessage) => { this.chat.add(m); },
+      onMessage: (m: ChatMessage) => { this.chat.add(this.decorateChatMessage(m)); },
       onState: () => this.pushChatStatus(),
     };
     this.kickChat = new KickChat({ ...incomingChat, channel: () => this.db.getSettings().kickChannel,
@@ -449,6 +581,40 @@ export class App extends EventEmitter {
     return r;
   }
 
+  /** 3.0.0: включён ли указанный модуль бота. */
+  moduleOn(k: ModuleKey): boolean { return this.db.getSettings().modules[k] !== false; }
+
+  /** Что сейчас выполняется в модуле — для предупреждения перед выключением. */
+  modulesBusy(): Partial<Record<ModuleKey, { reason: string }>> {
+    const out: Partial<Record<ModuleKey, { reason: string }>> = {};
+    if (this.actions.busy) out.actions = { reason: 'Сейчас выполняется действие в программе для стрима' };
+    const mj = this.moments.job;
+    if (mj && !mj.error && mj.percent < 100) out.moments = { reason: 'Сейчас делается шортс' };
+    if (this.remote.view().devices.some((d) => d.lastSeenAt > Date.now() - 45000)) out.phone = { reason: 'Сейчас пульт открыт на телефоне' };
+    return out;
+  }
+
+  /** Применение сторонних смайлов (7TV / BTTV / FFZ) к частям сообщения. */
+  decorateChatMessage(m: ChatMessage): ChatMessage {
+    if (!m.parts?.length) return m;
+    const s = this.db.getSettings();
+    const lookup = this.chatEmotes.lookup({ sevenTv: s.chatEmotes7tv, bttv: s.chatEmotesBttv, ffz: s.chatEmotesFfz });
+    if (!lookup.size) return m;
+    const nextParts = applyEmotesToParts(m.parts, lookup);
+    return nextParts === m.parts ? m : { ...m, parts: nextParts };
+  }
+
+  /** Награда выбора мема зрителем (3.0.0): в Twitch — с вводом текста, в боте — включена (каталог + поиск в Klipy). */
+  async createMemeReward(cost: number): Promise<{ id: string; title: string }> {
+    const r = await this.createReward({
+      title: tr('🎬 Выбор мема', this.lang), cost, inputRequired: true, cooldownSec: 30,
+      prompt: tr('Напишите номер или название из !мемы, ссылку с klipy.com или любое слово для поиска мема.', this.lang),
+    });
+    this.db.updateRewardConfig(r.id, { meme_mode: 'both', meme_klipy_type: 'clips_or_gifs', meme_review: 0, bot_enabled: 1 });
+    this.hub.broadcastPanel({ type: 'invalidate', what: 'rewards' });
+    return r;
+  }
+
   /** Проверка голоса из панели: только озвучка, без награды. */
   testTts(text: string): { ok: true } | { ok: false; error: string } {
     const s = this.db.getSettings();
@@ -555,6 +721,8 @@ ${summaryText(last, this.lang)}` : head);
       tts: { enabled: s.ttsEnabled, review: s.ttsReview },
       // 2.0.0: палитра — док OBS оформлен так же, как панель.
       theme: s.panelTheme,
+      // 3.0.0: отключаемые модули.
+      modules: s.modules,
       // 1.9.0: счётчики (кнопки в доке, числа на экране стрима).
       counters: this.counters.all(),
       // 2.3.0: кнопка «Момент!» и сколько моментов за стрим.
@@ -675,18 +843,51 @@ ${summaryText(last, this.lang)}` : head);
   chatStatus() {
     const s = this.db.getSettings();
     const ok = this.auth.state.status === 'ok';
+    const botOk = this.botAuth.state.status === 'ok';
     return {
       twitch: { enabled: s.chatTwitch, loggedIn: ok, login: this.auth.user?.login ?? '', read: ok && this.auth.hasScope(SCOPE_CHAT_READ), write: ok && this.auth.hasScope(SCOPE_CHAT_WRITE) },
+      bot: {
+        auth: this.botAuth.state,
+        loggedIn: botOk,
+        login: this.botAuth.user?.login ?? '',
+        sameAsStreamer: Boolean(botOk && ok && this.botAuth.user?.id && this.botAuth.user.id === this.auth.user?.id),
+        write: botOk && this.botAuth.hasScope(SCOPE_CHAT_WRITE),
+        announce: botOk && this.botAuth.hasScope(SCOPE_BOT_ANNOUNCE),
+        modChat: botOk && this.botAuth.hasScope(SCOPE_MOD_CHAT),
+        modBans: botOk && this.botAuth.hasScope(SCOPE_MOD_BANS),
+      },
       youtube: { enabled: s.chatYoutube, configured: !!(s.youtubeClientId && s.youtubeClientSecret), auth: this.youtubeAuth.state, chat: this.youtube.state },
       kick: { enabled: s.chatKick, channel: s.kickChannel, chat: this.kickChat.state },
       vk: { enabled: s.chatVk, channel: s.vkChannel, chat: this.vkLiveChat.state },
       overlay: s.chatOverlay,
+      multichat: s.modules.multichat,
+      fontSize: s.chatFontSize,
+      emotes: {
+        sevenTv: s.chatEmotes7tv,
+        bttv: s.chatEmotesBttv,
+        ffz: s.chatEmotesFfz,
+        ...this.chatEmotes.status(),
+      },
+      dock: {
+        hoverPause: s.chatDockHoverPause,
+        highlight: s.chatDockHighlight,
+        highlightWords: s.chatDockHighlightWords,
+        highlightSound: s.chatDockHighlightSound,
+        broadcaster: this.auth.user?.login ?? '',
+      },
+      modReady: {
+        delete: !!this.twitchModerator(SCOPE_MOD_CHAT),
+        timeout: !!this.twitchModerator(SCOPE_MOD_BANS),
+      },
     };
   }
 
   private chatView() {
     const s = this.db.getSettings();
-    return { mode: s.chatOverlay, style: s.chatOverlayStyle, scale: s.chatOverlayScale, hideSec: s.chatOverlayHideSec };
+    return {
+      mode: s.chatOverlay, style: s.chatOverlayStyle, scale: s.chatOverlayScale, hideSec: s.chatOverlayHideSec,
+      badges: s.chatOverlayBadges, platformIcon: s.chatOverlayPlatformIcon, max: s.chatOverlayMax,
+    };
   }
 
   /** Первое сообщение странице чата: лента (экрану — только то, что можно показать зрителям), оформление, состояние. */
@@ -696,7 +897,8 @@ ${summaryText(last, this.lang)}` : head);
     return {
       type: 'chat-init', version: APP_VERSION, lang: this.lang, theme: this.db.getSettings().panelTheme, view,
       status: localize(this.chatStatus(), this.lang),
-      messages: kind === 'dock' ? all : all.filter((m) => onScreen(m, view.mode, KNOWN_BOTS)),
+      messages: !this.moduleOn('multichat') ? [] : kind === 'dock' ? all : all.filter((m) => onScreen(m, view.mode, KNOWN_BOTS)),
+      ...(kind === 'dock' ? { noteKeys: this.db.listViewerNoteKeys() } : {}),
     };
   }
 
@@ -711,11 +913,265 @@ ${summaryText(last, this.lang)}` : head);
     this.hub.broadcastPanel({ type: 'chat', chat: st });
   }
 
-  /**
-   * Сообщение стримера во все выбранные площадки. В Twitch не уходят ссылки на другие площадки:
-   * правила Twitch для одновременной трансляции запрещают направлять зрителей смотреть в другом месте.
-   */
-  async sendChat(text: string, to: { twitch: boolean; youtube: boolean }): Promise<{ results: Array<{ platform: ChatPlatform; ok: boolean; error?: string }> }> {
+  /** Кто выполняет действия модерации (удаление / тайм-аут): подключённый аккаунт бота, иначе стример (если есть право). */
+  private twitchModerator(scope: string): { helix: HelixClient; moderatorId: string; login: string; isBot: boolean } | null {
+    const owner = this.auth.user;
+    if (this.botAuth.state.status === 'ok' && this.botAuth.user?.id && this.botAuth.hasScope(scope) && this.botAuth.user.id !== owner?.id) {
+      return { helix: this.botHelix, moderatorId: this.botAuth.user.id, login: this.botAuth.user.login, isBot: true };
+    }
+    if (this.auth.state.status === 'ok' && owner?.id && this.auth.hasScope(scope)) {
+      return { helix: this.helix, moderatorId: owner.id, login: owner.login, isBot: false };
+    }
+    return null;
+  }
+
+  chatModView() {
+    const modDelete = this.twitchModerator(SCOPE_MOD_CHAT);
+    const modTimeout = this.twitchModerator(SCOPE_MOD_BANS);
+    return {
+      ...this.chatMod.state(),
+      ready: {
+        delete: !!modDelete,
+        timeout: !!modTimeout,
+        ownerDelete: this.auth.state.status === 'ok' && this.auth.hasScope(SCOPE_MOD_CHAT),
+        actor: modTimeout?.login || modDelete?.login || '',
+        isBot: Boolean(modTimeout?.isBot || modDelete?.isBot),
+      },
+    };
+  }
+
+  async refreshChatEmotes() {
+    this.twitchEmotesCache = null;
+    const st = await this.chatEmotes.refresh(this.auth.user?.id ?? '');
+    this.pushChatStatus();
+    return { emotes: st };
+  }
+
+  /** Списки смайлов для пикера в доке чата и «Студии» (Twitch + 7TV / BTTV / FFZ). */
+  async getChatEmotesList() {
+    const s = this.db.getSettings();
+    const thirdParty = this.chatEmotes.list({ sevenTv: s.chatEmotes7tv, bttv: s.chatEmotesBttv, ffz: s.chatEmotesFfz });
+    let twitch = { channel: [] as Array<{ code: string; url: string }>, global: [] as Array<{ code: string; url: string }> };
+    if (this.auth.state.status === 'ok' && this.auth.user?.id) {
+      const uid = this.auth.user.id;
+      const now = Date.now();
+      if (this.twitchEmotesCache && this.twitchEmotesCache.userId === uid && now - this.twitchEmotesCache.at < 15 * 60_000) {
+        twitch = { channel: this.twitchEmotesCache.channel, global: this.twitchEmotesCache.global };
+      } else {
+        const [chRes, glRes] = await Promise.allSettled([
+          this.helix.getChannelEmotes(uid),
+          this.helix.getGlobalEmotes(),
+        ]);
+        const channel = chRes.status === 'fulfilled'
+          ? chRes.value.map((e) => ({ code: e.name, url: e.url }))
+          : (this.twitchEmotesCache?.userId === uid ? this.twitchEmotesCache.channel : []);
+        const global = glRes.status === 'fulfilled'
+          ? glRes.value.map((e) => ({ code: e.name, url: e.url }))
+          : (this.twitchEmotesCache?.userId === uid ? this.twitchEmotesCache.global : []);
+        if (chRes.status === 'fulfilled' || glRes.status === 'fulfilled') {
+          this.twitchEmotesCache = { userId: uid, at: now, channel, global };
+        }
+        twitch = { channel, global };
+      }
+    }
+    return { twitch, ...thirdParty };
+  }
+
+  /** Карточка зрителя («Досье») для Дока чата (локальные данные + память для YouTube/Kick/VK). */
+  viewerDossier(q: { platform?: string; userId?: string; login?: string; user?: string }) {
+    const platform = (['twitch', 'youtube', 'kick', 'vk'].includes(String(q.platform ?? '')) ? String(q.platform) : 'twitch') as ChatPlatform;
+    const userId = String(q.userId ?? '').trim();
+    const login = String(q.login ?? '').trim().toLowerCase();
+    const user = String(q.user ?? '').trim() || login || userId;
+    const userKey = (userId || login || user).trim().toLowerCase();
+
+    const noteRow = this.db.getViewerNote(platform, userKey)
+      ?? (login && login !== userKey ? this.db.getViewerNote(platform, login) : null);
+
+    let followedAt: string | null = null;
+    let sub: { active: boolean; tier: string; isGift: boolean; gifter: string; at: number | null } = {
+      active: false, tier: '', isGift: false, gifter: '', at: null,
+    };
+    let bits = 0;
+    let gifts = 0;
+    let redemptions = { count: 0, lastAt: 0 };
+
+    if (platform === 'twitch') {
+      const evSum = this.db.viewerTwitchEventSummary(login, user);
+      if (evSum.followedAt) followedAt = new Date(evSum.followedAt).toISOString();
+      if (evSum.subAt) sub = { active: true, tier: evSum.subTier, isGift: false, gifter: '', at: evSum.subAt };
+      bits = evSum.bits;
+      gifts = evSum.gifts;
+
+      const cache = this.twitchChannelCache?.data;
+      if (cache) {
+        const fHit = cache.followers.items.find((f) =>
+          (userId && f.userId === userId) || (login && f.userLogin.toLowerCase() === login),
+        );
+        if (fHit?.followedAt) followedAt = fHit.followedAt;
+        const sHit = cache.subs.items.find((s) =>
+          (userId && s.userId === userId) || (login && s.userLogin.toLowerCase() === login),
+        );
+        if (sHit) {
+          sub = { active: true, tier: sHit.tier || '1000', isGift: Boolean(sHit.isGift), gifter: sHit.gifterName || '', at: sub.at };
+        }
+      }
+      redemptions = this.db.viewerRedemptionStats(login, user);
+    }
+
+    const names = new Set([login, user.toLowerCase()].filter(Boolean));
+    const modItems = this.chatMod.state().log.filter((e) =>
+      (userId && e.userId === userId) || names.has(e.user.trim().toLowerCase()),
+    );
+
+    let messages: Array<{ id: string; ts: number; text: string; deleted: boolean }> = [];
+    if (platform === 'twitch') {
+      const dbRows = this.db.listTwitchChatByUser(userId, login || user.toLowerCase(), 50);
+      const seen = new Set(dbRows.map((r) => r.id));
+      messages = dbRows.map((r) => ({ id: r.id, ts: r.ts, text: r.text, deleted: r.deleted === 1 }));
+      for (const m of this.chat.list()) {
+        if (m.platform !== 'twitch' || seen.has(m.id)) continue;
+        const match = (userId && m.userId === userId)
+          || (login && (m.login?.toLowerCase() === login || m.user.toLowerCase() === login))
+          || m.user.toLowerCase() === user.toLowerCase();
+        if (match) {
+          seen.add(m.id);
+          messages.push({ id: m.id, ts: m.ts, text: m.text, deleted: false });
+        }
+      }
+      messages.sort((a, b) => b.ts - a.ts);
+      messages = messages.slice(0, 50);
+    } else {
+      messages = this.chat.list()
+        .filter((m) => m.platform === platform && ((userId && m.userId === userId) || m.user.toLowerCase() === user.toLowerCase()))
+        .slice(-50)
+        .reverse()
+        .map((m) => ({ id: m.id, ts: m.ts, text: m.text, deleted: false }));
+    }
+
+    const canModerate = platform === 'twitch'
+      ? { delete: !!this.twitchModerator(SCOPE_MOD_CHAT), timeout: !!this.twitchModerator(SCOPE_MOD_BANS), permit: true }
+      : { delete: false, timeout: false, permit: false };
+
+    return {
+      platform, userId, login, user, userKey,
+      profileUrl: platform === 'twitch' && (login || user) ? `https://twitch.tv/${encodeURIComponent(login || user.toLowerCase())}` : '',
+      note: noteRow?.note ?? '',
+      noteUpdatedAt: noteRow?.updated_at ?? 0,
+      followedAt, sub, redemptions, bits, gifts,
+      modCount: modItems.length,
+      modRecent: modItems.slice(0, 10),
+      messages,
+      historySource: platform === 'twitch' ? 'local' : 'memory',
+      canModerate,
+    };
+  }
+
+  setViewerNote(input: { platform?: string; userKey?: string; userName?: string; note?: string }) {
+    const platform = ['twitch', 'youtube', 'kick', 'vk'].includes(String(input.platform ?? '')) ? String(input.platform) : 'twitch';
+    const userKey = String(input.userKey ?? '').trim().toLowerCase();
+    if (!userKey) throw new Error('Не указан зритель');
+    const saved = this.db.setViewerNote(platform, userKey, String(input.userName ?? ''), String(input.note ?? ''));
+    const noteKeys = this.db.listViewerNoteKeys();
+    this.hub.broadcastChat((kind) => (kind === 'dock' ? { type: 'chat-notes', noteKeys } : null));
+    return { ok: true, note: saved?.note ?? '', updatedAt: saved?.updated_at ?? 0, noteKeys };
+  }
+
+  async chatModAction(input: { action?: string; userId?: string; login?: string; user?: string; messageId?: string; durationSec?: number; reason?: string }) {
+    const action = String(input.action ?? '').trim();
+    const userLabel = String(input.user || input.login || input.userId || '').trim();
+    const login = String(input.login ?? '').trim().toLowerCase();
+
+    if (action === 'permit') {
+      const target = (login || userLabel).replace(/^@+/, '');
+      if (!target) throw new Error('Не указан зритель');
+      const sec = this.chatMod.settings().links.permitSec || 60;
+      const until = this.chatMod.permit(target, sec);
+      const reply = this.lang === 'en' ? `@${target} may post a link for ${sec}s.` : `@${target} может отправить ссылку в течение ${sec} с.`;
+      void this.sendChat(reply, { twitch: true, youtube: false }, 'bot').catch(() => {});
+      this.journal('info', 'chat', `Модерация: @${target} разрешена ссылка на ${sec} с`);
+      return { ok: true, action, until, sec };
+    }
+
+    const owner = this.auth.user;
+    if (this.auth.state.status !== 'ok' || !owner?.id) throw new Error('Не выполнен вход в Twitch');
+
+    if (action === 'delete') {
+      const messageId = String(input.messageId ?? '').trim();
+      if (!messageId) throw new Error('Не указано сообщение');
+      const mod = this.twitchModerator(SCOPE_MOD_CHAT);
+      if (!mod) throw new Error('Нет права на удаление сообщений — войдите в Twitch заново или подключите аккаунт бота');
+      try { await mod.helix.deleteChatMessage(owner.id, mod.moderatorId, messageId); }
+      catch (e) {
+        if (mod.isBot && this.auth.hasScope(SCOPE_MOD_CHAT)) await this.helix.deleteChatMessage(owner.id, owner.id, messageId);
+        else throw e;
+      }
+      this.chat.remove('twitch', [messageId]);
+      this.db.markTwitchChatDeleted([messageId]);
+      this.journal('info', 'chat', `Модерация: удалено сообщение зрителя ${userLabel || messageId}`);
+      return { ok: true, action, messageId };
+    }
+
+    let userId = String(input.userId ?? '').trim();
+    if (!userId && (login || userLabel)) {
+      const hit = this.chat.list().slice().reverse().find((m) =>
+        m.platform === 'twitch' && m.userId && ((login && m.login?.toLowerCase() === login) || m.user.toLowerCase() === userLabel.toLowerCase()),
+      );
+      if (hit) userId = hit.userId;
+    }
+    if (!userId) throw new Error('Не удалось определить ID зрителя Twitch');
+    if (userId === owner.id) throw new Error('Нельзя применить это действие к владельцу канала');
+
+    const mod = this.twitchModerator(SCOPE_MOD_BANS);
+    if (!mod) throw new Error('Нет права на тайм-аут и бан — войдите в Twitch заново или подключите аккаунт бота');
+
+    if (action === 'timeout') {
+      const durationSec = Math.min(1_209_600, Math.max(1, Math.round(Number(input.durationSec) || 600)));
+      const reason = String(input.reason ?? '').trim() || 'Тайм-аут из Дока чата';
+      await mod.helix.banOrTimeoutUser(owner.id, mod.moderatorId, userId, durationSec, reason);
+      this.chat.removeUser('twitch', userId);
+      this.db.markTwitchChatUserDeleted(userId);
+      this.journal('info', 'chat', `Модерация: ${userLabel || userId} — тайм-аут ${durationSec} с`);
+      return { ok: true, action, userId, durationSec };
+    }
+    if (action === 'ban') {
+      const reason = String(input.reason ?? '').trim() || 'Бан из Дока чата';
+      await mod.helix.banOrTimeoutUser(owner.id, mod.moderatorId, userId, 0, reason);
+      this.chat.removeUser('twitch', userId);
+      this.db.markTwitchChatUserDeleted(userId);
+      this.journal('info', 'chat', `Модерация: ${userLabel || userId} — бан на канале`);
+      return { ok: true, action, userId };
+    }
+    if (action === 'unban') {
+      await mod.helix.unbanUser(owner.id, mod.moderatorId, userId);
+      this.journal('info', 'chat', `Модерация: ${userLabel || userId} — бан снят`);
+      return { ok: true, action, userId };
+    }
+    throw new Error('Неизвестное действие модерации');
+  }
+
+  private twitchSender(as: 'streamer' | 'bot'): { helix: HelixClient; auth: TwitchAuth; senderId: string; isBot: boolean } {
+    const owner = this.auth.user;
+    if (as === 'bot' && this.botAuth.state.status === 'ok' && this.botAuth.user?.id && this.botAuth.hasScope(SCOPE_CHAT_WRITE) && this.botAuth.user.id !== owner?.id) {
+      return { helix: this.botHelix, auth: this.botAuth, senderId: this.botAuth.user.id, isBot: true };
+    }
+    return { helix: this.helix, auth: this.auth, senderId: owner?.id ?? '', isBot: false };
+  }
+
+  private checkBotOutgoingSafe(text: string): { ok: true } | { ok: false; reason: 'slur' | 'banned_word' | 'link' } {
+    const s = this.db.getSettings();
+    const extra = [s.ttsBannedWords, s.chatAutoTranslateBannedWords, this.chatMod.settings().slurs.customWords].filter(Boolean).join(',');
+    return checkModeratedText(text, { extraWords: extra, blockLinks: false });
+  }
+
+  /** Сообщение в чат (ручное от стримера или автоматическое от лица бота с проверкой безопасности и /announce). */
+  async sendChat(
+    text: string,
+    to: { twitch: boolean; youtube: boolean },
+    as: 'streamer' | 'bot' = 'streamer',
+    announceColor: AnnounceColor = 'off',
+    opts: { allowOtherPlatformLink?: boolean } = {},
+  ): Promise<{ results: Array<{ platform: ChatPlatform; ok: boolean; error?: string }> }> {
     const t = String(text ?? '').replace(/[\r\n]+/g, ' ').trim();
     if (!t) throw new Error('Пустое сообщение');
     if ([...t].length > 500) throw new Error('Сообщение длиннее 500 символов');
@@ -723,12 +1179,21 @@ ${summaryText(last, this.lang)}` : head);
     const results: Array<{ platform: ChatPlatform; ok: boolean; error?: string }> = [];
     if (to.twitch) {
       try {
-        if (hasOtherPlatformLink(t)) throw new Error('В Twitch не отправлено: ссылки на другие площадки в чате Twitch запрещены правилами одновременной трансляции');
-        const user = this.auth.user;
-        if (this.auth.state.status !== 'ok' || !user?.id) throw new Error('Не выполнен вход в Twitch');
-        if (!this.auth.hasScope(SCOPE_CHAT_WRITE)) throw new Error('Нет права писать в чат Twitch — войдите в Twitch заново');
-        const r = await this.helix.sendChatMessage(user.id, t);
-        if (!r.is_sent) throw new Error(`Twitch не принял сообщение: ${r.drop_reason?.message || r.drop_reason?.code || 'причина не указана'}`);
+        if (as === 'bot') {
+          const safe = this.checkBotOutgoingSafe(t);
+          if (!safe.ok) throw new Error('Сообщение бота заблокировано фильтром безопасности');
+        }
+        if (!opts.allowOtherPlatformLink && hasOtherPlatformLink(t)) throw new Error('В Twitch не отправлено: ссылки на другие площадки в чате Twitch запрещены правилами одновременной трансляции');
+        const owner = this.auth.user;
+        if (this.auth.state.status !== 'ok' || !owner?.id) throw new Error('Не выполнен вход в Twitch');
+        const sender = this.twitchSender(as);
+        if (announceColor && announceColor !== 'off' && sender.auth.hasScope(SCOPE_BOT_ANNOUNCE)) {
+          await sender.helix.sendAnnouncement(owner.id, sender.senderId, t, announceColor);
+        } else {
+          if (!sender.auth.hasScope(SCOPE_CHAT_WRITE)) throw new Error('Нет права писать в чат Twitch — войдите в Twitch заново');
+          const r = await sender.helix.sendChatMessage(owner.id, t, sender.senderId);
+          if (!r.is_sent) throw new Error(`Twitch не принял сообщение: ${r.drop_reason?.message || r.drop_reason?.code || 'причина не указана'}`);
+        }
         results.push({ platform: 'twitch', ok: true });
       } catch (e) { results.push({ platform: 'twitch', ok: false, error: (e as Error).message }); }
     }
@@ -742,10 +1207,169 @@ ${summaryText(last, this.lang)}` : head);
     return { results };
   }
 
+  /** Отправка сообщения о начале стрима (автоматически при stream.online или по кнопке проверки). */
+  async sendStreamAnnounce(opts: { test?: boolean } = {}): Promise<{ ok: boolean; text?: string; error?: string }> {
+    const s = this.db.getSettings();
+    if (!opts.test && !s.streamOnlineAnnounce) return { ok: false };
+    const sv = this.stats.view();
+    let title = sv.title || '';
+    let game = sv.game || '';
+    if ((!title || !game) && this.auth.state.status === 'ok' && this.auth.user?.id) {
+      try {
+        const live = await this.helix.getStream(this.auth.user.id);
+        if (live) { title = title || live.title; game = game || live.game_name; }
+      } catch { /* ignore */ }
+    }
+    if ((!title || !game) && this.auth.state.status === 'ok' && this.auth.user?.id) {
+      try {
+        const ch = await this.helix.getChannelInfo(this.auth.user.id);
+        if (ch) { title = title || ch.title; game = game || ch.gameName; }
+      } catch { /* ignore */ }
+    }
+    const text = formatStreamAnnounce(s.streamOnlineMessage, {
+      channel: this.auth.user?.login || 'streamer',
+      title: title || (opts.test ? tr('Тестовый стрим', this.lang) : ''),
+      game: game || (opts.test ? 'Just Chatting' : ''),
+    });
+    const { results } = await this.sendChat(text, { twitch: true, youtube: false }, 'bot', s.streamOnlineAnnounceColor);
+    const tw = results.find((r) => r.platform === 'twitch');
+    if (tw && !tw.ok) return { ok: false, error: tw.error };
+    if (!opts.test) this.journal('info', 'chat', `Отправлено сообщение о начале стрима: ${text}`);
+    return { ok: true, text };
+  }
+
+  /** Состояние и настройки «Событий Twitch». */
+  streamAlertsView() {
+    const has = (sc: string) => this.auth.state.status === 'ok' && this.auth.hasScope(sc);
+    return {
+      config: this.streamAlerts.getConfig(),
+      scopes: {
+        follow: has(SCOPE_FOLLOWERS),
+        sub: has(SCOPE_SUBS),
+        resub: has(SCOPE_SUBS),
+        gift: has(SCOPE_SUBS),
+        raid: this.auth.state.status === 'ok',
+        cheer: has(SCOPE_BITS),
+      },
+      overlayCount: this.hub.overlayList().length,
+      ttsAvailable: this.db.getSettings().ttsEnabled && this.moduleOn('tts'),
+    };
+  }
+
+  /** Центр данных канала Twitch (с 60-секундным кэшем). */
+  async twitchChannelView(forceRefresh = false) {
+    const events = this.db.listTwitchEvents({ limit: 200 });
+    const user = this.auth.user;
+    if (this.auth.state.status !== 'ok' || !user?.id) {
+      return {
+        loggedIn: false, login: '', userId: '', fetchedAt: 0, cached: false,
+        live: false, viewers: 0, startedAt: '', channel: null,
+        subs: { available: false, total: 0, points: 0, tiers: { t1: 0, t2: 0, t3: 0, gifts: 0 }, items: [] },
+        followers: { available: false, total: 0, items: [] },
+        missingScopes: [], errors: [], events,
+      };
+    }
+
+    const now = Date.now();
+    if (!forceRefresh && this.twitchChannelCache && this.twitchChannelCache.userId === user.id && now - this.twitchChannelCache.at < 60_000) {
+      return {
+        loggedIn: true, login: user.login, userId: user.id, fetchedAt: this.twitchChannelCache.at, cached: true,
+        ...this.twitchChannelCache.data, events,
+      };
+    }
+
+    const errors: string[] = [];
+    const missingScopes: string[] = [];
+    const hasSubs = this.auth.hasScope(SCOPE_SUBS);
+    const hasFollowers = this.auth.hasScope(SCOPE_FOLLOWERS);
+    if (!hasSubs) missingScopes.push(SCOPE_SUBS);
+    if (!hasFollowers) missingScopes.push(SCOPE_FOLLOWERS);
+
+    let channel: HelixChannelInfo | null = null;
+    let live = false;
+    let viewers = 0;
+    let startedAt = '';
+    const subs = { available: hasSubs, total: 0, points: 0, tiers: { t1: 0, t2: 0, t3: 0, gifts: 0 }, items: [] as Array<HelixSubscription & { isSelf: boolean }> };
+    const followers = { available: hasFollowers, total: 0, items: [] as HelixFollower[] };
+
+    const tasks: Array<Promise<void>> = [
+      this.helix.getChannelInfo(user.id).then((c) => { channel = c; }).catch((e: Error) => { errors.push(e.message); }),
+      this.helix.getStream(user.id).then((st) => {
+        if (st) { live = true; viewers = Number(st.viewer_count) || 0; startedAt = String(st.started_at ?? ''); }
+      }).catch((e: Error) => { errors.push(e.message); }),
+    ];
+
+    if (hasSubs) {
+      tasks.push(this.helix.getSubscriptionsList(user.id, 10).then((r) => {
+        subs.total = r.total; subs.points = r.points;
+        subs.items = r.items.map((it) => ({ ...it, isSelf: it.userId === user.id }));
+        for (const it of subs.items) {
+          if (it.isSelf) continue;
+          if (it.tier === '3000') subs.tiers.t3++;
+          else if (it.tier === '2000') subs.tiers.t2++;
+          else subs.tiers.t1++;
+          if (it.isGift) subs.tiers.gifts++;
+        }
+      }).catch((e: Error) => { subs.available = false; errors.push(e.message); }));
+    }
+
+    if (hasFollowers) {
+      tasks.push(this.helix.getFollowersList(user.id, 2).then((r) => {
+        followers.total = r.total; followers.items = r.items;
+      }).catch((e: Error) => { followers.available = false; errors.push(e.message); }));
+    } else {
+      tasks.push(this.helix.getFollowersTotal(user.id).then((n) => { followers.total = n; }).catch(() => {}));
+    }
+
+    await Promise.all(tasks);
+    const data = { live, viewers, startedAt, channel, subs, followers, missingScopes, errors };
+    this.twitchChannelCache = { at: Date.now(), userId: user.id, data };
+    return { loggedIn: true, login: user.login, userId: user.id, fetchedAt: this.twitchChannelCache.at, cached: false, ...data, events };
+  }
+
+  async replayTwitchEvent(id: number, sendChat = false) {
+    const row = this.db.getTwitchEvent(id);
+    if (!row) return { ok: false as const, reason: 'Событие не найдено в истории' };
+    const kind = row.kind as StreamAlertKind;
+    const type = KIND_TO_EVENT_TYPE[kind];
+    if (!type) return { ok: false as const, reason: 'Неизвестный тип события' };
+    let ev: Record<string, unknown> = {};
+    try { const parsed = JSON.parse(row.raw); if (parsed && typeof parsed === 'object') ev = parsed as Record<string, unknown>; } catch { /* */ }
+    if (!Object.keys(ev).length) {
+      ev = {
+        user_name: row.user_name, user_login: row.user_login, from_broadcaster_user_name: row.user_name,
+        tier: row.tier === 'prime' ? '1000' : (row.tier || '1000'), is_prime: row.tier === 'prime',
+        cumulative_months: row.amount || 1, total: row.amount || 1, viewers: row.amount || 0, bits: row.amount || 0,
+        is_anonymous: Boolean(row.is_anonymous), message: kind === 'resub' ? { text: row.message } : row.message,
+      };
+    }
+    return this.streamAlerts.handleEvent(type, ev, { test: true, sendChat });
+  }
+
+  async replayTwitchPerson(opts: { kind: string; userName: string; tier?: string; gifterName?: string; count?: number; sendChat?: boolean }) {
+    const userName = String(opts.userName ?? '').trim().slice(0, 80);
+    const gifterName = String(opts.gifterName ?? '').trim().slice(0, 80);
+    const tier = String(opts.tier ?? '1000').trim() || '1000';
+    const sendChat = Boolean(opts.sendChat);
+    if (opts.kind === 'follow') {
+      if (!userName) return { ok: false as const, reason: 'Укажите ник зрителя' };
+      return this.streamAlerts.handleEvent('channel.follow', { user_name: userName, user_login: userName.toLowerCase() }, { test: true, sendChat });
+    }
+    if (opts.kind === 'sub') {
+      if (!userName) return { ok: false as const, reason: 'Укажите ник зрителя' };
+      return this.streamAlerts.handleEvent('channel.subscribe', { user_name: userName, user_login: userName.toLowerCase(), tier, is_gift: false }, { test: true, sendChat });
+    }
+    if (opts.kind === 'gift') {
+      const who = gifterName || userName;
+      if (!who) return { ok: false as const, reason: 'Укажите ник зрителя' };
+      const total = Math.max(1, Number(opts.count) || 1);
+      return this.streamAlerts.handleEvent('channel.subscription.gift', { user_name: who, user_login: who.toLowerCase(), total, cumulative_total: total, tier, is_anonymous: false }, { test: true, sendChat });
+    }
+    return { ok: false as const, reason: 'Неизвестный тип события' };
+  }
+
   /** Язык панели и служебных сообщений (из настроек; не выбран — русский). */
   get lang(): Lang { return effectiveLang(this.db.getSettings().language); }
-
-  private translatePostRecent = new Map<string, number>();
 
   readonly incomingTranslations = new IncomingTranslations({
     target: m => {
@@ -758,13 +1382,17 @@ ${summaryText(last, this.lang)}` : head);
     isIgnored: m => {
       if (KNOWN_BOTS.has(m.user.toLowerCase())) return true;
       const s = this.db.getSettings();
-      if (m.platform === 'twitch' && m.userId === this.auth.user?.id) return true;
+      if (m.platform === 'twitch' && (m.userId === this.auth.user?.id || (this.botAuth.user?.id && m.userId === this.botAuth.user.id))) return true;
       if (m.platform === 'youtube' && m.userId === this.youtubeAuth.channelId) return true;
       if ((m.platform === 'kick' || m.platform === 'vk') && m.user.toLowerCase() === (m.platform === 'kick' ? s.kickChannel : s.vkChannel).toLowerCase()) return true;
       return false;
     },
     exists: m => this.chat.list().includes(m),
-    moderate: text => checkSafeTranslation(text, { extraWords: this.db.getSettings().ttsBannedWords, blockLinks: true }),
+    moderate: text => {
+      const s = this.db.getSettings();
+      const extra = [s.ttsBannedWords, s.chatAutoTranslateBannedWords, this.chatMod.settings().slurs.customWords].filter(Boolean).join(',');
+      return checkSafeTranslation(text, { extraWords: extra, blockLinks: true });
+    },
     translate: (text, from, to) => (this.opts.chatTranslate ?? translateLocal)(text, from, to),
     deliver: async (m, body, meta) => {
       if (meta.blocked) {
@@ -778,19 +1406,20 @@ ${summaryText(last, this.lang)}` : head);
       const dockText = dockLabel + body;
       m.translation = dockText;
       this.hub.broadcastChat(kind => kind === 'dock' ? { type: 'chat-translation', platform: m.platform, id: m.id, text: dockText } : null);
-      if (m.platform === 'twitch' || m.platform === 'youtube') {
-        const pubLabel = m.platform === 'twitch'
-          ? (meta.target === 'en' ? `[EN · @${m.user}] ` : `[RU · @${m.user}] `)
-          : dockLabel;
-        const limit = m.platform === 'youtube' ? 200 : 500;
-        const pubChars = [...(pubLabel + body)];
-        const pubText = pubChars.length > limit ? pubChars.slice(0, limit - 1).join('') + '…' : pubChars.join('');
+      if (m.platform === 'twitch' && this.db.getSettings().chatAutoTranslatePostToChat) {
+        const cdSec = this.db.getSettings().chatAutoTranslateUserCooldownSec;
         const now = Date.now();
+        const uKey = `${m.platform}:${(m.userId || m.user).toLowerCase()}`;
+        if (cdSec > 0 && now - (this.translateUserLast.get(uKey) ?? 0) < cdSec * 1000) return;
+        const pubLabel = meta.target === 'en' ? `[EN · @${m.user}] ` : `[RU · @${m.user}] `;
+        const pubChars = [...(pubLabel + body)];
+        const pubText = pubChars.length > 500 ? pubChars.slice(0, 499).join('') + '…' : pubChars.join('');
         for (const [k, ts] of this.translatePostRecent) if (now - ts >= 31_000) this.translatePostRecent.delete(k);
         const dupKey = `${m.platform}:${pubText}`;
         if (this.translatePostRecent.has(dupKey)) return;
         this.translatePostRecent.set(dupKey, now);
-        const { results } = await this.sendChat(pubText, { twitch: m.platform === 'twitch', youtube: m.platform === 'youtube' });
+        this.translateUserLast.set(uKey, now);
+        const { results } = await this.sendChat(pubText, { twitch: true, youtube: false }, 'bot');
         for (const result of results) if (!result.ok) this.log.warn(result.error || 'Chat translation delivery failed');
       }
     },
@@ -806,7 +1435,6 @@ ${summaryText(last, this.lang)}` : head);
   }
 
   private wire(): void {
-    this.chat.on('add', (m: ChatMessage) => { void this.incomingTranslations.receive(m); });
     this.hub.panelTransform = (msg) => localize(msg, this.lang);
     this.hub.onOverlayResult = (oid, itemId, result, msg) => this.queue.report(oid, itemId, result, msg);
     this.hub.onOverlayConnected = () => { this.queue.overlayConnected(); this.pushStatus(); };
@@ -835,6 +1463,9 @@ ${summaryText(last, this.lang)}` : head);
     this.chat.on('add', (m: ChatMessage) => {
       const mode = this.db.getSettings().chatOverlay;
       this.hub.broadcastChat((kind) => (kind === 'dock' || onScreen(m, mode, KNOWN_BOTS) ? { type: 'chat-msg', msg: m } : null));
+      if (m.platform === 'twitch' && !m.history) {
+        this.db.addTwitchChatMessage({ id: m.id, ts: m.ts, userId: m.userId, login: m.login || '', userName: m.user, text: m.text });
+      }
     });
     this.chat.on('remove', (platform: ChatPlatform, ids: string[]) => this.hub.broadcastChat(() => ({ type: 'chat-del', platform, ids })));
     this.chat.on('clear', (platform: ChatPlatform | null) => this.hub.broadcastChat(() => ({ type: 'chat-clear', platform })));
@@ -842,10 +1473,34 @@ ${summaryText(last, this.lang)}` : head);
     this.youtubeAuth.on('logged_in', () => { this.youtube.reset(); this.youtube.kick(); this.journal('info', 'chat', `Чат YouTube: вход выполнен (${this.youtubeAuth.state.status === 'ok' ? this.youtubeAuth.state.channel : ''})`); });
     this.youtubeAuth.on('logged_out', () => { this.youtube.reset(); this.youtube.kick(); });
     this.youtube.on('state', () => this.pushChatStatus());
+    this.botAuth.on('state', () => this.pushChatStatus());
+    this.botAuth.on('logged_in', () => { this.pushChatStatus(); this.journal('info', 'chat', `Аккаунт бота Twitch подключён (${this.botAuth.user?.login ?? ''})`); });
+    this.botAuth.on('logged_out', () => { this.pushChatStatus(); });
+    this.chatEmotes.on('update', () => this.pushChatStatus());
+    this.chatBot.on('change', () => this.hub.broadcastPanel({ type: 'invalidate', what: 'chatbot' }));
+    this.chatMod.on('change', () => this.hub.broadcastPanel({ type: 'invalidate', what: 'moderation' }));
     this.chat.on('add', (m: ChatMessage) => {
-      if (m.platform !== 'twitch' && m.platform !== 'youtube') return;
-      this.actions.onChat(m);
-      this.moments.onChat(m);
+      const dec = this.decorateChatMessage(m);
+      if (dec !== m) m.parts = dec.parts;
+      if (m.platform === 'kick' || m.platform === 'vk') {
+        void this.incomingTranslations.receive(m);
+        return;
+      }
+      if (m.platform === 'twitch' && this.botAuth.user?.id && m.userId === this.botAuth.user.id) return;
+      if (this.moduleOn('chatBot')) {
+        try { if (this.chatMod.onChat(m)) return; } catch (e) { this.log.warn('Модерация чата: ошибка проверки сообщения', e); }
+      }
+      void this.incomingTranslations.receive(m);
+      if (this.moduleOn('actions')) {
+        try { this.actions.onChat(m); } catch (e) { this.log.warn('Действия: ошибка обработки сообщения чата', e); }
+      }
+      if (this.moduleOn('moments')) {
+        try { this.moments.onChat(m); } catch (e) { this.log.warn('Моменты: ошибка обработки сообщения чата', e); }
+      }
+      if (this.moduleOn('chatBot')) {
+        try { this.chatBot.onChat(m); } catch (e) { this.log.warn('Чат-бот: ошибка обработки сообщения чата', e); }
+      }
+      try { this.memeChat.onChat(m); } catch (e) { this.log.warn('Выбор мема: ошибка команды !мемы', e); }
     });
     this.moments.on('change', () => {
       this.syncMomentsObs();
@@ -914,18 +1569,63 @@ ${summaryText(last, this.lang)}` : head);
       const st = msg.metadata?.subscription_type;
       if (st === 'stream.online' || st === 'stream.offline') this.queueRewardsLive(st === 'stream.online');
       if (st === 'stream.online' || st === 'stream.offline') setTimeout(() => this.syncMomentsObs(), 0);
+      if (st === 'stream.online') {
+        this.streamAlerts.onStreamOnline();
+        if (this.db.getSettings().streamOnlineAnnounce && this.moduleOn('chatBot')) {
+          setTimeout(() => { void this.sendStreamAnnounce().catch(() => {}); }, 2000).unref();
+        }
+      }
       if (st === 'channel.raid' && this.db.getSettings().autoShoutout) {
         const ev = (msg.payload.event ?? {}) as { from_broadcaster_user_id?: string; from_broadcaster_user_name?: string };
-        // Через несколько секунд: рейдеры успевают зайти и увидеть карточку.
         if (ev.from_broadcaster_user_id) setTimeout(() => {
           this.shoutout(String(ev.from_broadcaster_user_id), String(ev.from_broadcaster_user_name ?? ''))
             .catch((e) => this.journal('warn', 'shoutout', `Шаутаут ${ev.from_broadcaster_user_name ?? ''}: ${(e as Error).message}`));
         }, this.opts.shoutoutDelayMs ?? 5000).unref();
       }
-      if (st === 'channel.raid' || st === 'channel.subscription.gift') this.moments.onEvent(st, (msg.payload.event ?? {}) as Record<string, unknown>);
-      if (STATS_EVENT_TYPES.has(st)) { this.stats.handleNotification(msg); return; }
+      if ((st === 'channel.raid' || st === 'channel.subscription.gift') && this.moduleOn('moments')) {
+        this.moments.onEvent(st, (msg.payload.event ?? {}) as Record<string, unknown>);
+      }
+      if (STATS_EVENT_TYPES.has(st)) {
+        const ev = (msg.payload.event ?? {}) as Record<string, unknown>;
+        const evMap: Record<string, StreamAlertKind> = {
+          'channel.follow': 'follow',
+          'channel.subscribe': 'sub',
+          'channel.subscription.message': 'resub',
+          'channel.subscription.gift': 'gift',
+          'channel.raid': 'raid',
+          'channel.cheer': 'cheer',
+        };
+        const kind = evMap[st];
+        if (kind && !(kind === 'sub' && ev.is_gift === true)) {
+          const msgObj = ev.message && typeof ev.message === 'object' ? ev.message as { text?: string } : null;
+          this.db.addTwitchEvent({
+            kind,
+            userName: String(ev.from_broadcaster_user_name || ev.user_name || ev.user_login || ''),
+            userLogin: String(ev.from_broadcaster_user_login || ev.user_login || ''),
+            tier: ev.is_prime ? 'prime' : String(ev.tier ?? ''),
+            amount: Number(ev.cumulative_months ?? ev.total ?? ev.viewers ?? ev.bits ?? 0) || 0,
+            message: String(msgObj?.text ?? ev.message ?? ''),
+            isAnonymous: Boolean(ev.is_anonymous),
+            raw: ev,
+          });
+          this.hub.broadcastPanel({ type: 'invalidate', what: 'twitch-channel' });
+        }
+        if (kind && this.moduleOn('streamAlerts')) {
+          void this.streamAlerts.handleEvent(st, ev).catch((e) => this.log.warn('События Twitch: ошибка обработки', e));
+        }
+        this.stats.handleNotification(msg);
+        return;
+      }
       if (CHAT_EVENT_TYPES.has(st)) {
-        if (this.db.getSettings().chatTwitch || st !== 'channel.chat.message') applyTwitchChatEvent(this.chat, st, (msg.payload.event ?? {}) as Record<string, unknown>);
+        if (this.db.getSettings().chatTwitch || st !== 'channel.chat.message') {
+          const ev = (msg.payload.event ?? {}) as Record<string, unknown>;
+          if (st === 'channel.chat.message') {
+            const parsed = parseTwitchChat(ev as Parameters<typeof parseTwitchChat>[0]);
+            if (parsed) this.chat.add(this.decorateChatMessage(parsed));
+          } else {
+            applyTwitchChatEvent(this.chat, st, ev);
+          }
+        }
         return;
       }
       if (msg.metadata?.subscription_type === 'channel.channel_points_custom_reward_redemption.add') {
@@ -1069,7 +1769,17 @@ ${summaryText(last, this.lang)}` : head);
     await this.loadSecrets();
     this.refreshLoader();
     await this.auth.init();
+    await this.botAuth.init();
     await this.youtubeAuth.init();
+    this.chatBot.start();
+    if (!this.opts.noAutoUpdateCheck) {
+      this.chatEmotes.start(this.auth.user?.id ?? '');
+    }
+    this.auth.on('logged_in', () => {
+      this.twitchEmotesCache = null;
+      this.twitchChannelCache = null;
+      if (!this.opts.noAutoUpdateCheck) void this.chatEmotes.refresh(this.auth.user?.id ?? '');
+    });
     this.youtube.kick();
     this.kickChat.start();
     this.vkLiveChat.start();
@@ -1246,7 +1956,10 @@ ${summaryText(last, this.lang)}` : head);
     this.youtube.stop();
     this.kickChat.stop();
     this.vkLiveChat.stop();
+    this.chatBot.stop();
+    this.chatEmotes.stop();
     this.youtubeAuth.cancelLogin();
+    this.botAuth.dispose();
     if (this.revocationTimer) clearTimeout(this.revocationTimer);
     await this.eventsub.stop();
     const left = this.queue.dispose();

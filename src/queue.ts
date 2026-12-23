@@ -1,5 +1,7 @@
 import { EventEmitter } from 'node:events';
+import crypto from 'node:crypto';
 import type { ScopedLogger } from './logger.ts';
+import type { StreamAlertMeta } from './stream-alerts.ts';
 
 export interface MediaRef {
   id: string; url: string; kind: 'audio' | 'video' | 'image'; mime: string;
@@ -33,6 +35,12 @@ export interface PlayItem {
   ttsAlias?: string | null;
   /** Готовая озвучка: файл и его длительность. Играет после звука/видео награды (с картинкой — сразу). */
   tts?: { url: string; ms: number } | null;
+  /** 3.0.0: поиск мема в Klipy по запросу зрителя (выполняется перед показом в prepare). */
+  memeSearch?: { query: string; format: 'clips_or_gifs' | 'clips' | 'gifs' | 'stickers' } | null;
+  /** 3.0.0: мем выбран зрителем (каталог / ссылка Klipy / поиск Klipy). */
+  memePicked?: boolean;
+  /** 3.0.0: карточка события Twitch (фолловер, подписка, продление, подарок, рейд, битсы). */
+  alertMeta?: StreamAlertMeta | null;
   source: 'eventsub' | 'recovery' | 'test' | 'simulate';
   createdAt: number;
 }
@@ -71,6 +79,7 @@ export class PlaybackQueue extends EventEmitter {
   private log: ScopedLogger;
   private wakeTimer: NodeJS.Timeout | null = null;
   private disposed = false;
+  private lastDone: PlayItem | null = null;
 
   /** Подготовка элемента перед показом (адреса онлайн-медиа). Ошибка — элемент завершается с 'failed'. */
   private prepare: ((item: PlayItem) => Promise<PlayItem>) | null;
@@ -143,6 +152,12 @@ export class PlaybackQueue extends EventEmitter {
     this.changed();
     this.pump();
     return { ok: true };
+  }
+
+  replayLast(): { ok: true } | { ok: false; reason: string } {
+    const it = this.lastDone;
+    if (!it) return { ok: false, reason: 'Повторять пока нечего' };
+    return this.enqueue({ ...it, id: `replay-${crypto.randomUUID()}`, redemptionId: null, rewardId: '', source: 'test', createdAt: Date.now() });
   }
 
   skip(): boolean {
@@ -227,7 +242,7 @@ export class PlaybackQueue extends EventEmitter {
       const ids = this.transport.overlayIds();
       if (ids.length === 0) return this.pump();
       this.items.shift();
-      if (this.prepare && (item.visual?.remote || item.audio?.remote || (item.ttsText && !item.tts))) {
+      if (this.prepare && (item.memeSearch || item.visual?.remote || item.audio?.remote || (item.ttsText && !item.tts))) {
         this.busy = true;
         this.preparing = item;
         this.prepare(item).then(
@@ -273,6 +288,7 @@ export class PlaybackQueue extends EventEmitter {
     if (!c) return;
     clearTimeout(c.timer);
     this.current = null;
+    if (result === 'done') this.lastDone = c.item;
     this.emit('finished', { item: c.item, result, message });
     this.changed();
     const gap = this.getSettings().gapBetweenMs;

@@ -200,10 +200,13 @@ export class MediaFinder {
     if (!/^[a-z0-9][a-z0-9_-]{0,200}$/i.test(slug)) throw new FindError('Неверный идентификатор мема');
     const item = await this.klipyItem(type, slug);
     const existing = this.d.db.listMedia().find((m) => m.source === 'klipy' && m.remote_ref === `${type}/${slug}`);
-    if (existing) return existing;
+    if (existing) {
+      if (item.thumb && !existing.preview_url) this.d.db.setMediaPreviewUrl(existing.id, item.thumb);
+      return existing;
+    }
     const row = this.d.media.addRemote({
       name: item.title, kind: item.play.kind, mime: item.play.mime, remoteRef: `${type}/${slug}`,
-      attribution: 'KLIPY', sourceUrl: item.pageUrl, source: 'klipy',
+      attribution: 'KLIPY', sourceUrl: item.pageUrl, source: 'klipy', previewUrl: item.thumb,
     });
     this.d.journal('info', 'media', `Добавлен онлайн-мем Klipy «${row.name}» (файл не скачивается, показывается с сервера Klipy)`);
     return row;
@@ -217,30 +220,50 @@ export class MediaFinder {
     return { url: item.play.url, kind: item.play.kind, mime: item.play.mime };
   }
 
+  /** 3.0.0: поиск подходящего мема в Klipy по запросу зрителя (с фильтром контента из настроек). */
+  async searchKlipyForViewer(query: string, format: 'clips_or_gifs' | 'clips' | 'gifs' | 'stickers'): Promise<KlipyResult | null> {
+    const q = query.trim().slice(0, 100);
+    if (!q) return null;
+    const order: KlipyType[] = format === 'clips_or_gifs' ? ['clips', 'gifs'] : [format];
+    for (const type of order) {
+      const { results } = await this.searchKlipy(type, q, 1);
+      if (results.length > 0) return results[0];
+    }
+    return null;
+  }
+
   /**
-   * Подготовка элемента очереди перед показом: подставляет свежие адреса онлайн-медиа.
-   * Если Klipy недоступен — играет запасной звук награды; без запасного звука — ошибка.
+   * Подготовка элемента очереди перед показом: подставляет свежие адреса онлайн-медиа и выполняет поиск мема зрителя.
+   * Если Klipy недоступен — играет запасной звук награды; для выбора мема зрителем — ошибка (баллы возвращаются).
    */
   async prepare(item: PlayItem): Promise<PlayItem> {
-    const remote = (r: MediaRef | null) => !!r?.remote;
-    if (!remote(item.visual) && !remote(item.audio)) return item;
     const out: PlayItem = { ...item };
+    if (out.memeSearch) {
+      const found = await this.searchKlipyForViewer(out.memeSearch.query, out.memeSearch.format);
+      if (!found) throw new Error(`По запросу «${out.memeSearch.query.slice(0, 40)}» ничего не нашлось в Klipy`);
+      out.visual = { id: 'klipy-pick', url: found.play.url, kind: found.play.kind, mime: found.play.mime };
+      if (found.play.kind === 'video') out.audio = null;
+      out.memeSearch = null;
+      return out;
+    }
+    const remote = (r: MediaRef | null) => !!r?.remote;
+    if (!remote(out.visual) && !remote(out.audio)) return out;
     try {
       for (const key of ['visual', 'audio'] as const) {
         const ref = out[key];
         if (!ref?.remote) continue;
         const r = await this.resolveRemote(ref.remote);
-        out[key] = { ...ref, url: r.url, mime: r.mime };
+        out[key] = { ...ref, url: r.url, mime: r.mime, kind: ref.kind === 'audio' ? 'audio' : r.kind };
       }
       return out;
     } catch (e) {
       const why = (e as Error).message;
-      const fb = item.fallbackAudio;
-      if (fb && !fb.remote) {
-        this.d.journal('warn', 'online', `«${item.rewardTitle}»: Klipy недоступен (${why}) — сыграл запасной звук`);
-        return { ...item, visual: null, audio: fb, fallbackAudio: null, durationMs: 0, chromaKey: false };
+      const fb = out.fallbackAudio;
+      if (fb && !fb.remote && !out.memePicked) {
+        this.d.journal('warn', 'online', `«${out.rewardTitle}»: Klipy недоступен (${why}) — сыграл запасной звук`);
+        return { ...out, visual: null, audio: fb, fallbackAudio: null, durationMs: 0, chromaKey: false };
       }
-      throw new Error(`онлайн-медиа недоступно: ${why}. Назначьте награде «Звук (основной файл)» — он сыграет при сбое Klipy.`);
+      throw new Error(out.memePicked ? `Не удалось загрузить выбранный мем Klipy: ${why}` : `онлайн-медиа недоступно: ${why}. Назначьте награде «Звук (основной файл)» — он сыграет при сбое Klipy.`);
     }
   }
 

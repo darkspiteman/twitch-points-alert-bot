@@ -30,7 +30,41 @@
     if (Array.isArray(c)) { c.forEach(function (x) { append(el, x); }); return; }
     el.appendChild(typeof c === 'string' || typeof c === 'number' ? document.createTextNode(String(c)) : c);
   }
-  function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
+  // Сохранение прокрутки при перерисовке страницы/карточек, чтобы экран не улетал наверх.
+  var scrollLock = { raf: 0, x: 0, y: 0, els: [] };
+  var suppressScrollLock = false;
+  function releaseScrollLock(restore) {
+    if (scrollLock.raf) { cancelAnimationFrame(scrollLock.raf); scrollLock.raf = 0; }
+    var els = scrollLock.els;
+    var x = scrollLock.x, y = scrollLock.y;
+    scrollLock.els = [];
+    for (var i = 0; i < els.length; i++) els[i].el.style.minHeight = els[i].prev;
+    if (restore) window.scrollTo(x, y);
+  }
+  function clear(el) {
+    if (!suppressScrollLock && el && el.firstChild && (window.scrollY > 0 || window.scrollX > 0) &&
+        el.closest && el.closest('main') && !el.closest('.modal')) {
+      var rectH = el.offsetHeight;
+      if (rectH > 40) {
+        if (!scrollLock.raf) {
+          scrollLock.x = window.scrollX;
+          scrollLock.y = window.scrollY;
+          scrollLock.raf = requestAnimationFrame(function () {
+            scrollLock.raf = 0;
+            releaseScrollLock(true);
+          });
+        }
+        var seen = false;
+        for (var i = 0; i < scrollLock.els.length; i++) if (scrollLock.els[i].el === el) { seen = true; break; }
+        if (!seen) {
+          scrollLock.els.push({ el: el, prev: el.style.minHeight });
+          el.style.minHeight = rectH + 'px';
+        }
+      }
+    }
+    while (el.firstChild) el.removeChild(el.firstChild);
+    return el;
+  }
   function $(id) { return document.getElementById(id); }
 
   // ---------------- элементы оформления (2.0.0) ----------------
@@ -56,11 +90,23 @@
       actions && actions.length ? h('div', { class: 'ph-act' }, actions) : null);
   }
   /** Вкладки страницы: list = [[id, текст, счётчик?]]. */
+  function moveTabInk(bar) {
+    if (!bar) bar = document.querySelector('.page:not([hidden]) .pagetabs');
+    if (!bar) return;
+    var active = bar.querySelector('button.active');
+    var ink = bar.querySelector('.tab-ink');
+    if (!active || !ink) return;
+    ink.style.width = active.offsetWidth + 'px';
+    ink.style.transform = 'translateX(' + active.offsetLeft + 'px)';
+  }
   function pageTabs(list, cur, pick) {
-    return h('div', { class: 'pagetabs', role: 'tablist' }, list.map(function (t) {
+    var ink = h('div', { class: 'tab-ink' });
+    var bar = h('div', { class: 'pagetabs', role: 'tablist' }, list.map(function (t) {
       return h('button', { role: 'tab', class: t[0] === cur ? 'active' : '', 'aria-selected': t[0] === cur ? 'true' : 'false', onclick: function () { pick(t[0]); } },
         t[1], t[2] !== undefined && t[2] !== null ? h('span', { class: 'cnt', text: String(t[2]) }) : null);
-    }));
+    }), ink);
+    requestAnimationFrame(function () { moveTabInk(bar); });
+    return bar;
   }
   /** Выключатель (checkbox в виде тумблера). */
   function toggle(checked, onchange, label) {
@@ -77,7 +123,12 @@
   }
   /** Перейти на страницу (и вкладку). */
   function goTo(p, tab) {
-    if (tab) TABS[p] = tab;
+    if (p === 'rewards' || p === 'events' || p === 'voice') {
+      TABS.alerts = p;
+      p = 'alerts';
+    } else if (tab) {
+      TABS[p] = tab;
+    }
     if (location.hash === '#' + p) go(); else location.hash = p;
   }
   function goLink(text, p, tab) {
@@ -123,9 +174,9 @@
   // Публичная страница бота и политика конфиденциальности — для экрана «Branding» в Google Cloud (чат YouTube).
   var YT_HOME = 'https://github.com/darkspiteman/twitch-points-alert-bot';
   var YT_PRIVACY = YT_HOME + '/blob/main/PRIVACY.md';
-  var TABS = { stream: 'now', chat: 'chat', media: 'files', settings: 'main', log: 'events', moments: 'list' };
+  var TABS = { stream: 'now', chat: 'chat', alerts: 'rewards', media: 'files', settings: 'main', log: 'events', moments: 'list', obs: 'setup' };
   // Старые адреса страниц (закладки, ссылки из прошлых версий).
-  var PAGE_ALIASES = { home: ['pult'], stats: ['stream'], find: ['media', 'find'] };
+  var PAGE_ALIASES = { home: ['pult'], stats: ['stream'], find: ['media', 'find'], commands: ['chat', 'cmds'], rewards: ['alerts', 'rewards'], events: ['alerts', 'events'], voice: ['alerts', 'voice'] };
   var ws = null;
   var probed = {};
   var bootVersion = '';
@@ -138,6 +189,7 @@
       S = s;
       $('conn-banner').hidden = true;
       applyPalette();
+      applyAppearance();
       applyLanguage();
       render();
       renderUpdateUi();
@@ -157,17 +209,36 @@
     ws.onmessage = function (ev) {
       var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
       if (!S) return;
-      if (m.type === 'status') { S.status = m.status; renderSide(); if (page === 'pult') renderPultTop(); if (page === 'settings') renderAuthBox(); if (page === 'obs') renderObsStates(); }
-      else if (m.type === 'queue') { S.queue = m.queue; renderSide(); if (page === 'pult') renderQueue(); }
+      if (m.type === 'status') {
+        S.status = m.status;
+        if (typeof m.status.tts === 'boolean') S.settings.ttsEnabled = m.status.tts; // озвучку могли переключить в доке или на телефоне
+        renderSide();
+        if (page === 'pult') { renderPultTop(); renderAttention(); renderLiveBar(); }
+        if (page === 'settings') renderAuthBox(); if (page === 'obs') renderObsStates();
+      }
+      else if (m.type === 'queue') { S.queue = m.queue; renderSide(); if (page === 'pult') { renderQueue(); renderLiveBar(); } }
       else if (m.type === 'event') { S.events.unshift(m.event); S.events = S.events.slice(0, 200); if (page === 'pult') renderAttention(); if (page === 'log' && TABS.log === 'events') renderLog(); }
       else if (m.type === 'invalidate' && m.what === 'counters') { if (page === 'stream' && TABS.stream === 'counters') renderCountersCard(); }
+      else if (m.type === 'invalidate' && m.what === 'stream-alerts') {
+        api('GET', '/api/stream-alerts').then(function (d) {
+          S.streamAlerts = d;
+          var ae2 = document.activeElement;
+          if (page === 'alerts' && TABS.alerts === 'events' && !(ae2 && $('page-alerts').contains(ae2) && /INPUT|TEXTAREA|SELECT/.test(ae2.tagName))) renderStreamAlerts();
+        }, function () {});
+      }
+      else if (m.type === 'invalidate' && m.what === 'twitch-channel') {
+        if (page === 'stream' && TABS.stream === 'channel') loadTwitchChannel(false, true);
+        else S.twitchChannel = null;
+      }
       else if (m.type === 'invalidate') reloadSoon();
       else if (m.type === 'chat') { S.chat = m.chat; if (page === 'chat') renderChatParts(); if (page === 'obs') renderObsStates(); }
+      else if (m.type === 'chatbot') { chatBotMem.data = m.chatbot; if (page === 'chat' && TABS.chat === 'bot' && !chatBotMem.editing) renderChat(); }
+      else if (m.type === 'chatmod') { chatModMem.data = m.chatmod; var am = document.activeElement; if (page === 'chat' && TABS.chat === 'mod' && !(am && $('page-chat').contains(am) && /INPUT|TEXTAREA|SELECT/.test(am.tagName))) renderChat(); }
       else if (m.type === 'moments') {
         S.moments = m.moments;
         var ae = document.activeElement;
         if (page === 'moments' && !(ae && $('page-moments').contains(ae) && /INPUT|TEXTAREA|SELECT/.test(ae.tagName))) renderMoments();
-        else if (page === 'pult') renderMomentsPult();
+        else if (page === 'pult') { renderMomentsPult(); renderLiveBar(); }
       }
       else if (m.type === 'actions') {
         var wasSig = actionsSig(S.actions), wasObs = S.actions ? S.actions.obs.state : '';
@@ -214,7 +285,7 @@
   }
 
   // ---------------- язык ----------------
-  var NAV = { sub: 'оповещения о наградах', 'g-live': 'Во время стрима', pult: 'Пульт', stream: 'Стрим', chat: 'Чат', 'g-content': 'Контент', rewards: 'Награды', media: 'Медиатека', voice: 'Озвучка', actions: 'Действия', moments: 'Моменты', remote: 'Пульт с телефона', 'g-connect': 'Подключение', 'g-system': 'Система', settings: 'Настройки', log: 'Журнал', help: 'Помощь', support: 'Поддержать автора', 'g-conn': 'Подключения' };
+  var NAV = { sub: 'оповещения о наградах', search: 'Поиск…', 'g-live': 'Во время стрима', pult: 'Эфир', stream: 'Стрим', chat: 'Чат', 'g-content': 'Контент', alerts: 'Оповещения', rewards: 'Награды', events: 'События Twitch', media: 'Медиатека', voice: 'Озвучка', actions: 'Действия', moments: 'Моменты', remote: 'Пульт с телефона', modules: 'Модули', 'g-connect': 'Подключения', 'g-system': 'Система', settings: 'Настройки', log: 'Журнал', help: 'Помощь', support: 'Поддержать автора', 'support-short': 'Поддержать', 'g-conn': 'Подключения' };
   var langAutoSaved = false;
 
   /** Язык из настроек бота. Не выбран (новая установка) — подбираем по языку браузера и сохраняем выбор. */
@@ -254,6 +325,26 @@
     return act(post('/api/settings', { language: l })).then(function (r) { S.settings = r.settings; load(); }, function () { load(); });
   }
 
+  // ---------------- Модули (2.10.0) ----------------
+  /**
+   * Включён ли модуль (страница «Модули»).
+   * Всё, что прячется для выключенного модуля, спрашивает только эту функцию — так проще перенести блоки (например, Telegram).
+   */
+  function moduleOn(name) {
+    if (!S || !S.settings) return true;
+    var m = S.settings.modules || {};
+    return m[name] !== false;
+  }
+  /** Страница → модуль, без которого её нет в меню. */
+  var PAGE_MODULE = { events: 'streamAlerts', voice: 'tts', actions: 'actions', moments: 'moments', remote: 'phone' };
+  function pageHidden(p) {
+    if (p === 'chat') return !moduleOn('multichat') && !moduleOn('chatBot');
+    return !!PAGE_MODULE[p] && !moduleOn(PAGE_MODULE[p]);
+  }
+  function applyNavModules() {
+    document.querySelectorAll('.sidebar a[data-page]').forEach(function (a) { a.hidden = pageHidden(a.dataset.page); });
+  }
+
   // ---------------- навигация ----------------
   function go() {
     var prev = page;
@@ -261,25 +352,41 @@
     var alias = PAGE_ALIASES[page];
     if (alias) { if (alias[1]) TABS[alias[0]] = alias[1]; history.replaceState(null, '', '#' + alias[0]); page = alias[0]; }
     if (!$('page-' + page)) page = 'pult';
-    document.querySelectorAll('nav a').forEach(function (a) { a.classList.toggle('active', a.dataset.page === page); });
+    if (S && pageHidden(page)) { page = 'pult'; history.replaceState(null, '', '#pult'); }
+    document.querySelectorAll('.sidebar a[data-page]').forEach(function (a) { a.classList.toggle('active', a.dataset.page === page); });
     document.querySelectorAll('.page').forEach(function (p) { p.hidden = p.id !== 'page-' + page; });
-    if (prev !== page) window.scrollTo(0, 0);
-    render();
+    if (prev !== page) {
+      if (prev === 'stream' && window.TABStudio) window.TABStudio.unmount();
+      releaseScrollLock(false);
+      window.scrollTo(0, 0);
+    }
+    if (prev !== page) {
+      suppressScrollLock = true;
+      try { render(); } finally { suppressScrollLock = false; }
+    } else {
+      render();
+    }
   }
   window.addEventListener('hashchange', go);
 
   function render() {
     if (!S) return;
+    if (pageHidden(page)) { history.replaceState(null, '', '#pult'); go(); return; } // страница выключенного модуля — на главную
+    applyNavModules();
     renderSide();
+    if (page !== 'stream' && window.TABStudio && window.TABStudio.isMounted()) window.TABStudio.unmount();
     if (page === 'pult') renderPult();
     else if (page === 'stream') renderStream();
     else if (page === 'chat') renderChat();
+    else if (page === 'alerts') renderAlerts();
     else if (page === 'rewards') renderRewards();
+    else if (page === 'events') renderStreamAlerts();
     else if (page === 'media') renderMedia();
     else if (page === 'voice') renderVoice();
     else if (page === 'actions') renderActions();
     else if (page === 'moments') renderMoments();
     else if (page === 'remote') renderRemote();
+    else if (page === 'modules') renderModules();
     else if (page === 'obs') renderObs();
     else if (page === 'settings') renderSettings();
     else if (page === 'log') renderLog();
@@ -287,15 +394,31 @@
     else if (page === 'support') renderSupport();
   }
 
-  /** Палитра панели — из настроек бота (2.0.0). */
+  /** Палитра, уровень анимаций и ширина панели — из настроек бота (2.0.0 / 2.46.0). */
   function applyPalette(saved) {
     var p = saved || (S && S.settings.panelTheme) || 'amethyst';
     if (p !== 'amethyst') document.documentElement.setAttribute('data-palette', p);
     else document.documentElement.removeAttribute('data-palette');
-    // Запоминаем в браузере, чтобы при открытии панели не мелькала палитра по умолчанию.
     if (!saved) { try { localStorage.setItem('tab-palette', p); } catch (e) { /* */ } }
   }
+  function applyAppearance(savedMotion, savedWidth) {
+    var mot = savedMotion || (S && S.settings.panelMotion) || 'calm';
+    var w = savedWidth || (S && S.settings.panelWidth) || 'wide';
+    document.documentElement.setAttribute('data-motion', mot);
+    document.documentElement.setAttribute('data-width', w);
+    if (!savedMotion) { try { localStorage.setItem('tab-motion', mot); } catch (e) { /* */ } }
+    if (!savedWidth) { try { localStorage.setItem('tab-width', w); } catch (e) { /* */ } }
+  }
+  function applySidebarCollapsed(collapsed) {
+    var lay = $('app-layout');
+    if (!lay) return;
+    lay.classList.toggle('collapsed', !!collapsed);
+    try { localStorage.setItem('tab-sidebar-collapsed', collapsed ? '1' : '0'); } catch (e) { /* */ }
+    setTimeout(function () { moveTabInk(); }, 250);
+  }
   try { var savedPalette = localStorage.getItem('tab-palette'); if (savedPalette) applyPalette(savedPalette); } catch (e) { /* */ }
+  try { applyAppearance(localStorage.getItem('tab-motion'), localStorage.getItem('tab-width')); } catch (e) { /* */ }
+  try { if (localStorage.getItem('tab-sidebar-collapsed') === '1' && $('app-layout')) $('app-layout').classList.add('collapsed'); } catch (e) { /* */ }
 
   // ---------------- статусы ----------------
   function twitchView(st) {
@@ -336,7 +459,7 @@
     var stream = st.overlays.filter(function (o) { return o.isObs; });
     var sl = stream.filter(function (o) { return o.app === 'streamlabs'; }).length;
     var obs = stream.length - sl;
-    if (!n) return { cls: 'bad', text: T('Не подключён'), detail: T('Добавьте Browser Source в {0}', [appName()]) };
+    if (!n) return { cls: 'bad', text: T('Не подключён'), detail: streamApp() === 'streamlabs' ? T('Добавьте «Веб-источник» в Streamlabs Desktop') : T('Добавьте источник «Браузер» в OBS Studio') };
     var parts = [];
     if (obs) parts.push('OBS: ' + obs);
     if (sl) parts.push('Streamlabs: ' + sl);
@@ -345,13 +468,24 @@
     return { cls: stream.length ? 'ok' : 'warn', text: T('Подключён'), detail: stream.length ? parts.join(', ') : T('Только предпросмотр в браузере') };
   }
 
-  /** Поле «только для чтения» с кнопкой «Копировать» (и необязательной второй кнопкой). */
+  /** Поле «только для чтения» с кнопкой «Копировать» (и необязательной второй кнопкой). Для локальных путей показывает имя файла. */
   function copyField(value, done, extra) {
-    var inp = h('input', { type: 'text', value: value, readonly: true });
-    return h('div', { class: 'copy-field' }, inp, h('button', { text: T('Копировать'), onclick: function () {
+    var inp = h('input', { type: 'text', value: value, readonly: true, title: value });
+    var row = h('div', { class: 'copy-field' }, inp, h('button', { text: T('Копировать'), onclick: function () {
       inp.select();
       (navigator.clipboard ? navigator.clipboard.writeText(value) : Promise.reject()).then(function () { toast(done, 'ok'); }, function () { document.execCommand('copy'); toast(done, 'ok'); });
     } }), extra || null);
+    if (typeof value === 'string' && (/^file:\/\//i.test(value) || /^[a-zA-Z]:[\\/]/.test(value))) {
+      var clean = value.replace(/[?#].*$/, '').replace(/[\\/]+$/, '');
+      var parts = clean.split(/[\\/]/);
+      var last = parts[parts.length - 1];
+      if (last && last.length <= 48) {
+        return h('div', { class: 'copy-field-wrap' },
+          h('div', { class: 'copy-file-bar' }, h('span', { class: 'copy-file-tag', text: last })),
+          row);
+      }
+    }
+    return row;
   }
 
   /** Источник в программе для стрима открыт по адресу, а не через файл-загрузчик — подсказать переключить. */
@@ -372,7 +506,7 @@
 
   function switchToStreamlabsBox() {
     return h('div', { class: 'infobox' },
-      h('p', { style: 'margin:0 0 6px' }, h('b', { text: T('Overlay подключён из Streamlabs Desktop. ') }),
+      h('p', { style: 'margin:0 0 6px' }, h('b', { text: T('Экран стрима подключён из Streamlabs Desktop. ') }),
         T('Выберите Streamlabs как программу для стрима — тогда кнопка запуска, резервная копия сцен и подсказки будут для Streamlabs.')),
       h('button', { class: 'small primary', text: T('Выбрать Streamlabs Desktop'), onclick: function () {
         saveSetting('streamApp', 'streamlabs').then(function () { render(); });
@@ -383,12 +517,14 @@
     var el = clear($('side-status'));
     var st = S.status;
     var row = function (name, v, title, p, tab) {
-      return h('button', { class: 'conn-btn', title: title, onclick: function () { goTo(p, tab); } },
-        h('span', { class: 'dot ' + v.cls }), name + ' ', h('b', { text: v.text }), icon('right', 'go'));
+      return h('button', { class: 'conn-btn', title: (name ? name + ': ' : '') + v.text + ' — ' + title, onclick: function () { goTo(p, tab); } },
+        h('span', { class: 'dot ' + v.cls }),
+        h('span', { class: 'conn-txt' }, name ? h('span', { class: 'conn-name', text: name }) : null, h('b', { class: 'conn-st', text: v.text })),
+        icon('right', 'go'));
     };
     el.appendChild(row('Twitch', twitchView(st), T('Вход в Twitch — «Настройки» → «Twitch»'), 'settings', 'twitch'));
-    el.appendChild(row('EventSub', eventsubView(st), T('События наград от Twitch — «Пульт»'), 'pult'));
-    el.appendChild(row('Overlay', overlayView(st), T('Источник оповещений — «OBS / Streamlabs»'), 'obs'));
+    el.appendChild(row(T('Связь с Twitch'), eventsubView(st), T('Связь с Twitch — «Эфир»'), 'pult'));
+    el.appendChild(row(T('Экран стрима'), overlayView(st), T('Источник оповещений — «OBS / Streamlabs»'), 'obs'));
     if (st.mode === 'observe') el.appendChild(row('', { cls: 'warn', text: T('Режим наблюдения') }, T('Оповещения не воспроизводятся — «Настройки» → «Основное»'), 'settings', 'main'));
     var held = S.queue && S.queue.held ? S.queue.held.length : 0;
     var badge = $('nav-held');
@@ -396,15 +532,15 @@
     badge.textContent = String(held);
     badge.title = T('Текст ждёт проверки ({0})', [held]);
     $('side-ver').textContent = 'v' + st.version;
+    var lp = $('side-live-pill');
+    if (lp) {
+      var isLive = !!st.live;
+      lp.classList.toggle('offline', !isLive);
+      $('side-live-label').textContent = isLive ? T('В эфире') : T('Офлайн');
+      $('side-live-viewers').textContent = isLive && st.viewers !== null && st.viewers !== undefined ? T('{0} зр.', [st.viewers]) : '';
+    }
   }
 
-  // ---------------- Действия в OBS (2.2.0) ----------------
-  var actionOpen = {};
-  var actionFilter = 'all';
-  var INV = null;
-  var invError = '';
-  var invLoading = false;
-  var ACTION_COLORS = ['violet', 'blue', 'green', 'amber', 'red', 'pink', 'grey'];
 
   function stepNames() {
     return {
@@ -479,6 +615,70 @@
     var list = (S.actions && S.actions.list) || [];
     return list.filter(function (a) { return a.rewardId === rewardId && a.enabled; })[0] || null;
   }
+
+
+  function cLine() {
+    var kids = [];
+    for (var i = 0; i < arguments.length; i++) kids.push(typeof arguments[i] === 'string' ? h('span', { class: 'muted small', text: arguments[i] }) : arguments[i]);
+    return h('div', { class: 'row c-line' }, kids);
+  }
+  function cNote(text) { return h('p', { class: 'hint', text: text }); }
+  function mono(text) { return h('span', { class: 'mono', text: text }); }
+
+  function kbdClick(el, label) {
+    el.setAttribute('role', 'button');
+    el.tabIndex = 0;
+    if (label) el.setAttribute('aria-label', label);
+    el.addEventListener('keydown', function (e) {
+      if (e.target !== el || (e.key !== 'Enter' && e.key !== ' ')) return;
+      e.preventDefault();
+      el.click();
+    });
+    return el;
+  }
+
+  // ---------------- Список первой настройки (2.10.0) ----------------
+  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function lsSet(k, v) { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { /* */ } }
+
+  /** Обязательные шаги и шаги для включённых модулей. «Видели хотя бы раз» помнит бот (status.setup), а не панель. */
+  function setupModel() {
+    var st = S.status;
+    var su = st.setup || {};
+    var miss = su.missingScopes || [];
+    var loggedIn = st.auth.status === 'ok';
+    var req = [
+      { done: !!S.settings.clientId, text: T('Укажите Client ID приложения Twitch'), short: 'Client ID', go: ['settings', 'twitch'] },
+      { done: loggedIn && !miss.length, text: loggedIn && miss.length ? T('Переподключите Twitch — не хватает прав') : T('Войдите через Twitch'),
+        short: loggedIn && miss.length ? T('права Twitch') : T('вход в Twitch'), go: ['settings', 'twitch'], label: loggedIn && miss.length ? T('Переподключить Twitch →') : null },
+      { done: !!su.overlaySeen || st.overlays.some(function (o) { return o.isObs; }), text: T('Добавьте источник оповещений в {0}', [appName()]), short: T('источник оповещений'), go: ['obs'] },
+      { done: !!su.dockSeen, text: T('Добавьте док в {0}', [appName()]), short: T('док'), go: ['obs'] },
+      { done: S.rewards.some(function (r) { return r.bot_enabled && (r.media_id || r.sound_id || r.video_id); }), text: T('Назначьте файл хотя бы одной награде'), short: T('награда с файлом'), go: ['rewards'] },
+    ];
+    var opt = [];
+    if (S.settings.streamApp !== 'streamlabs' && (moduleOn('actions') || moduleOn('moments'))) opt.push({ done: !!su.obsWsSeen, text: T('Подключите OBS WebSocket (для действий, моментов и статистики)'), go: ['obs'] });
+    if (moduleOn('tts')) opt.push({ done: S.rewards.some(function (r) { return r.tts && r.bot_enabled; }), text: T('Создайте награду с озвучкой текста зрителя'), go: ['rewards'] });
+    if (moduleOn('phone')) opt.push({ done: !!su.phoneSeen, text: T('Откройте пульт на телефоне'), go: ['remote'] });
+    return { req: req, opt: opt };
+  }
+
+  function setupStepList(list) {
+    return h('ol', { class: 'steps' }, list.map(function (x) {
+      return h('li', { class: x.done ? 'done' : '' }, icon(x.done ? 'check' : 'circle'), h('span', { text: x.text }), x.done ? null : goLink(x.label || T('Перейти →'), x.go[0], x.go[1]));
+    }));
+  }
+  function setupOptBlock(opt) {
+    if (!opt.length) return null;
+    var d = h('details', { class: 'setup-opt' }, h('summary', { text: T('Для включённых модулей') }), setupStepList(opt));
+    d.open = lsGet('tab-setup-opt') === '1';
+    d.addEventListener('toggle', function () { lsSet('tab-setup-opt', d.open ? '1' : '0'); });
+    return d;
+  }
+
+  /** Вернуть список настройки на «Эфир» (ссылка в «Помощи» и «Настройках»). */
+  function showSetupAgain() { lsSet('tab-setup-hidden', null); lsSet('tab-setup-open', '1'); goTo('pult'); if (page === 'pult') renderPultTop(); }
+  function setupAgainLink() { return h('a', { href: '#pult', text: T('Показать список настройки'), onclick: function (e) { e.preventDefault(); showSetupAgain(); } }); }
+
 
   function loadInventory(force) {
     if (invLoading || (INV && !force)) return;
@@ -992,6 +1192,60 @@
   var previewTimer = null;
   var replayInfo = null;
 
+
+
+  // ---------------- страница «Модули» ----------------
+  function moduleDefs() {
+    return [
+      { id: 'streamAlerts', title: T('События Twitch'), hint: T('Оповещения на экране и в чате: фолловеры, подписки, подарки, рейды, битсы') },
+      { id: 'tts', title: T('Озвучка текста'), hint: T('Награда «Озвучить», проверка текста') },
+      { id: 'moments', title: T('Моменты и шортсы'), hint: T('Кнопка «Момент!», редактор шортсов · !момент') },
+      { id: 'actions', title: T('Действия в программе для стрима'), hint: T('Эффекты на сценах OBS Studio и Streamlabs Desktop по наградам') },
+      { id: 'multichat', title: T('Общий чат Twitch + YouTube'), hint: T('Док чата, чат на экране') },
+      { id: 'chatBot', title: T('Чат-бот и модерация'), hint: T('Свои команды, таймеры и автомодерация чата') },
+      { id: 'phone', title: T('Пульт с телефона'), hint: T('Локальный пульт по Wi-Fi с подтверждением по PIN') },
+      { id: 'counters', title: T('Счётчики на экране'), hint: T('Смерти, попытки… ±1 в доке и студии') },
+      { id: 'telegram', title: T('Итоги стрима в Telegram'), hint: T('Сообщение со сводкой после эфира') },
+    ];
+  }
+
+  /** Включить или выключить модуль. Выключая то, что идёт прямо сейчас, спрашиваем подтверждение. */
+  function setModule(def, on, inp) {
+    var apply = function () {
+      var patch = { modules: {} };
+      patch.modules[def.id] = on;
+      act(post('/api/settings', patch)).then(function (r) { S.settings = r.settings; toast(T('Сохранено'), 'ok'); render(); }, function () { load(); });
+    };
+    if (on) { apply(); return; }
+    api('GET', '/api/modules').then(function (r) {
+      var b = r.busy && r.busy[def.id];
+      if (b && !confirm(T('Выключить «{0}»? Сейчас там что-то идёт: {1}. Оно остановится.', [def.title, b.reason]))) { inp.checked = true; return; }
+      apply();
+    }, function () { apply(); });
+  }
+
+  function renderModules() {
+    var root = clear($('page-modules'));
+    root.appendChild(pageHead(T('Модули'), T('Выключите то, чем не пользуетесь. Пункт пропадёт из меню, блок — из дока и с телефона, а бот перестанет отвечать на его команды в чате. Настройки не удаляются: включите обратно — всё на месте.')));
+    var grid = h('div', { class: 'mod-grid' });
+    grid.appendChild(h('div', { class: 'mod-card' },
+      h('div', { class: 'grow' }, h('b', { text: T('Оповещения за награды') }), h('div', { class: 'mod-hint', text: T('Основа бота — выключить нельзя') })),
+      h('span', { class: 'muted small', text: T('всегда') })));
+    moduleDefs().forEach(function (def) {
+      var on = moduleOn(def.id);
+      var inp = toggle(on, function (v) { setModule(def, v, inp); }, def.title);
+      var body = h('div', { class: 'grow' }, h('b', { text: def.title }), h('div', { class: 'mod-hint', text: def.hint }));
+      grid.appendChild(h('div', { class: 'mod-card' + (on ? '' : ' off') }, body, inp));
+    });
+    root.appendChild(grid);
+    root.appendChild(h('div', { class: 'infobox mod-note', text: T('Настройки и данные выключенного модуля остаются: включите его обратно — всё вернётся как было. После обновления бота всё, чем вы уже пользуетесь, остаётся включённым.') }));
+  }
+
+  var momentStream = null;
+  var shortEd = null; // редактор шортса: { id, layout, start, end, title, sub, tag, cam, preview, busy, dur }
+  var previewTimer = null;
+  var replayInfo = null;
+
   function fmtOffset(sec) {
     if (sec === null || sec === undefined) return '';
     var h2 = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
@@ -1398,68 +1652,121 @@
     return card;
   }
 
+
+  function renderSetupCard() {
+    var m = setupModel();
+    var left = m.req.filter(function (x) { return !x.done; });
+    var done = m.req.length - left.length;
+    if (left.length) {
+      var ring = h('div', { class: 'ring' }, h('span', { text: done + '/' + m.req.length }));
+      ring.style.setProperty('--p', Math.round(done / m.req.length * 100) + '%');
+      var steps = h('details', { class: 'setup-steps' }, h('summary', { text: T('Показать шаги') }), setupStepList(m.req), setupOptBlock(m.opt));
+      steps.open = lsGet('tab-setup-open') !== '0';
+      steps.addEventListener('toggle', function () { lsSet('tab-setup-open', steps.open ? '1' : '0'); });
+      return h('div', { class: 'card setup' }, ring,
+        h('div', null, h('h2', { style: 'margin:0', text: T('Настройка — {0} из {1}', [done, m.req.length]) }),
+          h('p', { class: 'small muted', style: 'margin:4px 0 0', text: T('Осталось: {0}', [left.map(function (x) { return x.short; }).join(', ')]) }),
+          steps));
+    }
+    if (lsGet('tab-setup-hidden') === '1') return null;
+    // 2.46.0: когда обязательные шаги выполнены, баннер не мешает на «Эфире» (вернуть можно в «Настройки → Основное»).
+    return null;
+  }
+
   function renderPultTop() {
     var root = $('home-top');
     if (!root) return;
     clear(root);
     var st = S.status;
 
-    // Первоначальная настройка: исчезает, когда всё готово.
-    var steps = [
-      { done: !!S.settings.clientId, text: T('Укажите Client ID приложения Twitch'), go: ['settings', 'twitch'] },
-      { done: st.auth.status === 'ok', text: T('Войдите через Twitch'), go: ['settings', 'twitch'] },
-      { done: st.overlays.some(function (o) { return o.isObs; }), text: T('Добавьте Browser Source в {0}', [appName()]), go: ['obs'] },
-      { done: S.rewards.some(function (r) { return r.bot_enabled && (r.media_id || r.sound_id || r.video_id); }), text: T('Назначьте медиафайлы наградам и включите их'), go: ['rewards'] },
-    ];
-    var done = steps.filter(function (s) { return s.done; }).length;
-    if (done < steps.length) {
-      var ring = h('div', { class: 'ring' }, h('span', { text: done + '/' + steps.length }));
-      ring.style.setProperty('--p', Math.round(done / steps.length * 100) + '%');
-      root.appendChild(h('div', { class: 'card setup' }, ring,
-        h('div', null, h('h2', { style: 'margin:0', text: T('Первоначальная настройка') }),
-          h('p', { class: 'small muted', style: 'margin:4px 0 0', text: T('Блок исчезнет сам, когда все шаги будут выполнены.') }),
-          h('ol', { class: 'steps' }, steps.map(function (s) {
-            return h('li', { class: s.done ? 'done' : '' }, icon(s.done ? 'check' : 'circle'), h('span', { text: s.text }), s.done ? null : goLink(T('Перейти →'), s.go[0], s.go[1]));
-          })))));
-    }
+    var setupCard = renderSetupCard();
+    if (setupCard) root.appendChild(setupCard);
     var tips = [];
     if (streamlabsDetected(st)) tips.push(switchToStreamlabsBox());
     if (loaderTipNeeded(st)) tips.push(loaderTipBox());
     if (tips.length) root.appendChild(h('div', { class: 'tips' }, tips));
 
-    var tw = twitchView(st);
-    var twActions = st.auth.status === 'ok' ? [] : [h('button', { class: 'primary small', text: T('Войти'), onclick: function () { goTo('settings', 'twitch'); } })];
-    var reconnect = st.auth.status === 'ok' ? h('button', { class: 'ghost small sq', title: T('Переподключить'), 'aria-label': T('Переподключить'), onclick: function () { act(post('/api/eventsub/reconnect'), T('Переподключение запущено')); } }, icon('refresh')) : null;
-    var active = st.mode === 'active';
-    var audioOnly = !!S.settings.audioOnly;
-    var modeToggle = toggle(active, function (v) { act(post('/api/settings', { mode: v ? 'active' : 'observe' })).then(load, load); }, T('Воспроизводить оповещения'));
-    var videoToggle = toggle(!audioOnly, function (v) { act(post('/api/settings', { audioOnly: !v }), v ? T('Видео включено') : T('Теперь все награды — только звук')).then(load, load); }, T('Показывать видео'));
-    root.appendChild(h('div', { class: 'tiles' },
-      statCard('Twitch', tw, twActions, { goto: ['settings', 'twitch'] }),
-      statCard(T('События наград'), eventsubView(st), null, { control: reconnect }),
-      statCard('Overlay (' + appShort() + ')', overlayView(st), null, { goto: ['obs'] }),
-      statCard(T('Режим'), { cls: active ? 'ok' : 'warn', text: active ? T('Активный') : T('Наблюдение'), detail: active ? T('Оповещения воспроизводятся') : T('События записываются, но не воспроизводятся') }, null, { control: modeToggle }),
-      statCard(T('Видео'), { cls: audioOnly ? 'warn' : 'ok', text: audioOnly ? T('Только звук') : T('С видео'), detail: audioOnly ? T('Видео выключено для всех наград') : T('Как настроено у каждой награды') }, null, { control: videoToggle })));
+    var qctl = $('live-quick');
+    if (qctl) {
+      clear(qctl);
+      var active = st.mode === 'active';
+      var audioOnly = !!S.settings.audioOnly;
+      var vol = Number(S.settings.masterVolume);
+      if (!isFinite(vol)) vol = 100;
+      var volOut = h('b', { text: Math.round(vol) + '%' });
+      var volTimer = 0;
+      var volSlider = h('input', {
+        type: 'range', min: '0', max: '100', value: String(Math.round(vol)),
+        'aria-label': T('Общая громкость, %'),
+        oninput: function () {
+          var v = Number(volSlider.value);
+          volOut.textContent = v + '%';
+          clearTimeout(volTimer);
+          volTimer = setTimeout(function () { saveSetting('masterVolume', v); }, 180);
+        },
+      });
+      qctl.appendChild(h('label', { class: 'q-switch' }, toggle(active, function (v) { act(post('/api/settings', { mode: v ? 'active' : 'observe' })).then(load, load); }, T('Режим')), T('Режим')));
+      qctl.appendChild(h('label', { class: 'q-switch' }, toggle(!audioOnly, function (v) { act(post('/api/settings', { audioOnly: !v }), v ? T('Видео включено') : T('Теперь все награды — только звук')).then(load, load); }, T('Видео')), T('Видео')));
+      qctl.appendChild(h('div', { class: 'q-vol' }, icon('sound'), volSlider, volOut));
+    }
   }
+
+  // ---------------- Эфир: панель живых кнопок (2.10.0) ----------------
+  // Быстрые кнопки эфира.
+  var liveUI = { open: false };
+  function liveBtn(label, opts) { return h('button', Object.assign({ class: 'live-btn' }, opts || {}), label); }
+  function renderLiveBar() {
+    var bar = $('live-bar'); if (!bar) return; clear(bar);
+    var q = (S.queue && S.queue.items) || [];
+    bar.appendChild(liveBtn(S.status.paused ? T('▶ Продолжить очередь') : T('⏸ Пауза очереди'), {
+      class: S.status.paused ? 'is-on' : '',
+      onclick: function () { act(post(S.status.paused ? '/api/queue/resume' : '/api/queue/pause')); },
+    }));
+    if (q.length) bar.appendChild(liveBtn(T('⏭ Пропустить ({0})', [q.length]), { onclick: function () { act(post('/api/queue/skip')); } }));
+    if (moduleOn('moments')) {
+      bar.appendChild(liveBtn(T('⭐ Момент!'), { onclick: markMoment }));
+    }
+    if (moduleOn('tts')) {
+      var ttsOn = S.settings.ttsEnabled !== false;
+      bar.appendChild(liveBtn(ttsOn ? T('🔊 Озвучка: вкл') : T('🔇 Озвучка: выкл'), {
+        class: ttsOn ? '' : 'is-off',
+        onclick: function () { saveSetting('ttsEnabled', !ttsOn); },
+      }));
+    }
+  }
+  function renderLiveForm() {}
+  function renderLiveNow() {}
+  function renderLive() { renderLiveBar(); }
 
   function renderPult() {
     var root = clear($('page-pult'));
-    root.appendChild(pageHead(T('Пульт'), T('Всё, что нужно во время эфира: очередь, проверка текста, тест наград.'),
-      [btn('play', T('Тестовое оповещение'), { class: 'primary', onclick: function () { act(post('/api/test'), T('Тест добавлен в очередь')); } })]));
+    root.appendChild(pageHead(T('Эфир'), T('Главные кнопки на время стрима, очередь оповещений и то, что идёт прямо сейчас.'),
+      [
+        btn('monitor', T('Студия OBS'), { class: 'small', onclick: function () { goTo('stream', 'now'); } }),
+        btn('play', T('Проверить оповещение'), { class: 'primary small', onclick: function () { act(post('/api/test'), T('Проверка добавлена в очередь')); } }),
+      ]));
     root.appendChild(h('div', { id: 'home-top' }));
+    root.appendChild(h('div', { class: 'card hero cmd-strip' },
+      h('div', { class: 'live-bar', id: 'live-bar', role: 'group', 'aria-label': T('Кнопки на время эфира') }),
+      h('div', { class: 'quick-ctl', id: 'live-quick' })));
+    root.appendChild(h('div', { class: 'live-form', id: 'live-form', hidden: true }));
+    root.appendChild(h('div', { class: 'card', id: 'live-now', hidden: true }));
     renderPultTop();
+    renderLive();
 
     var sel = h('select', { class: 'grow', 'aria-label': T('— выберите награду —') }, h('option', { value: '', text: T('— выберите награду —') }),
       S.rewards.filter(hasMediaSet).map(function (r) { return h('option', { value: r.id, text: r.title + ' (' + r.cost + ')' }); }));
-    var testCard = h('div', { class: 'card' },
-      h('div', { class: 'card-head' }, h('h2', { text: T('Проверить награду') }), h('span', { class: 'muted small', text: T('Баллы канала не списываются') })),
-      h('div', { class: 'row' }, sel, btn('play', T('Тест награды'), { onclick: function () {
-        if (!sel.value) return toast(T('Выберите награду'), 'bad');
-        act(post('/api/rewards/' + encodeURIComponent(sel.value) + '/test'), T('Тест добавлен в очередь'));
-      } })));
-    root.appendChild(h('div', { class: 'grid g-main' },
-      h('div', { class: 'stack' }, h('div', { class: 'card', id: 'queue-card' })),
-      h('div', { class: 'stack' }, h('div', { class: 'attn', id: 'attn-box' }), h('div', { class: 'card', id: 'moments-pult', hidden: true }), h('div', { class: 'card', id: 'actions-pult', hidden: true }), testCard, renderRedemptionsCard(8))));
+    var testCard = h('details', { class: 'pult-test-acc' },
+      h('summary', null, icon('play'), h('span', { text: T('Проверить награду') }), h('span', { class: 'muted small', text: T('Баллы канала не списываются') }), icon('chev', 'chev')),
+      h('div', { class: 'pult-test-body' },
+        h('div', { class: 'row' }, sel, btn('play', T('Проверить'), { onclick: function () {
+          if (!sel.value) return toast(T('Выберите награду'), 'bad');
+          act(post('/api/rewards/' + encodeURIComponent(sel.value) + '/test'), T('Проверка добавлена в очередь'));
+        } }))));
+    root.appendChild(h('div', { class: 'pult-bento' },
+      h('div', { class: 'stack' }, h('div', { class: 'card', id: 'queue-card' }), testCard),
+      h('div', { class: 'stack' }, renderRedemptionsCard(10)),
+      h('div', { class: 'stack' }, h('div', { class: 'attn', id: 'attn-box' }), h('div', { class: 'card', id: 'moments-pult', hidden: true }), h('div', { class: 'card', id: 'actions-pult', hidden: true }))));
     renderQueue();
     renderAttention();
     renderActionsPult();
@@ -1473,7 +1780,6 @@
     var q = S.queue;
     card.appendChild(h('div', { class: 'card-head' }, h('h2', { text: T('Очередь ({0})', [q.items.length]) }),
       h('div', { class: 'row' },
-        btn(q.paused ? 'play' : 'pause', q.paused ? T('Продолжить') : T('Пауза'), { class: 'small', onclick: function () { act(post(q.paused ? '/api/queue/resume' : '/api/queue/pause')); } }),
         btn('skip', T('Пропустить'), { class: 'small', disabled: !q.current, onclick: function () { act(post('/api/queue/skip')); } }),
         btn('trash', T('Очистить'), { class: 'small danger', disabled: !q.items.length, onclick: function () {
           if (confirm(T('Удалить из очереди все ожидающие оповещения?'))) act(post('/api/queue/clear'), T('Очередь очищена'));
@@ -1494,8 +1800,9 @@
       });
       card.appendChild(held);
     }
-    if (q.current) card.appendChild(h('div', { class: 'now' }, h('div', { class: 'now-top' }, h('span', { class: 'badge ok', text: T('Играет') }),
+    if (q.current) card.appendChild(h('div', { class: 'now' }, h('div', { class: 'now-top' }, h('div', { class: 'eq' + (q.paused ? ' paused' : '') }, h('i'), h('i'), h('i')), h('span', { class: 'badge ok', text: T('Играет') }),
       h('span', { class: 'grow' }, h('b', { text: q.current.rewardTitle }), h('span', { class: 'muted', text: ' — ' + q.current.userName })))));
+    if (window.TABStudio && window.TABStudio.isMounted()) window.TABStudio.refreshQueue();
     var list = h('div', { class: 'list' });
     q.items.forEach(function (it, i) {
       list.appendChild(h('div', { class: 'list-item' }, h('span', { class: 'qn', text: '#' + (i + 1) }),
@@ -1513,12 +1820,18 @@
     clear(box);
     var since = Date.now() - 2 * 3600 * 1000;
     var list = S.events.filter(function (e) { return (e.level === 'warn' || e.level === 'error') && e.ts >= since; }).slice(0, 3);
-    if (!list.length) return;
-    box.appendChild(h('h3', { style: 'margin:0', text: T('Требует внимания') }));
+    // Статистика, история и итоги в Telegram считаются, только пока открыт док (или страница «Стрим») — это статус, а не подсказка.
+    var noStats = S.status && typeof S.status.statsClients === 'number' && S.status.statsClients === 0;
+    if (!list.length && !noStats) return;
+    box.appendChild(h('h3', { style: 'margin:0', text: T('Нужно внимание') }));
+    if (noStats) {
+      box.appendChild(h('div', { class: 'warnbox', role: 'status' }, h('span', { text: T('Статистика считается, только пока открыт док в {0} — сейчас док закрыт', [appName()]) + ' ' }),
+        goLink(T('Как добавить док в OBS →'), 'obs')));
+    }
     list.forEach(function (e) {
       box.appendChild(h('div', { class: 'warnbox' + (e.level === 'error' ? ' bad' : '') }, h('span', { class: 'mono dim', text: fmtTime(e.ts) + '  ' }), e.message));
     });
-    box.appendChild(h('div', { class: 'small' }, goLink(T('Все события — в «Журнале»'), 'log', 'events')));
+    if (list.length) box.appendChild(h('div', { class: 'small' }, goLink(T('Все события — в «Журнале»'), 'log', 'events')));
   }
 
   function levelBadge(l) { return h('span', { class: 'badge ' + (l === 'error' ? 'bad' : l === 'warn' ? 'warn' : ''), text: l === 'error' ? T('ошибка') : l === 'warn' ? T('внимание') : T('инфо') }); }
@@ -1584,12 +1897,18 @@
   var rewardOpen = {};
 
   /** Награде есть что показать: медиафайл или действие в OBS (2.2.0). */
-  function hasMediaSet(r) { return !!(r.media_id || r.sound_id || r.video_id) || !!rewardAction(r.id); }
+  function hasMediaSet(r) { return !!(r.media_id || r.sound_id || r.video_id) || (r.meme_mode && r.meme_mode !== 'off') || !!rewardAction(r.id); }
 
   function renderRewards() {
-    var root = clear($('page-rewards'));
+    var root = clear(page === 'alerts' && TABS.alerts === 'rewards' && $('alerts-sub') ? $('alerts-sub') : $('page-rewards'));
     root.appendChild(pageHead(T('Награды'), T('Награды за баллы канала. Новые награды из Twitch приходят выключенными — включите и назначьте звук или видео.'), [
-      btn('plus', T('Новая награда в Twitch'), { class: 'primary', onclick: function () {
+      btn('star', T('Создать награду «Выбор мема»…'), { class: 'primary', onclick: function () {
+        var c = Number(prompt(T('Стоимость награды «🎬 Выбор мема» в баллах канала:'), '500'));
+        if (!c || c < 1) return;
+        if (!confirm(T('Создать в Twitch награду «🎬 Выбор мема» за {0} баллов с вводом текста? Зрители смогут выбирать мемы из каталога (!мемы), по ссылке с klipy.com или по поиску.', [c]))) return;
+        act(post('/api/rewards/create-meme', { cost: c }), T('Награда «Выбор мема» создана и включена')).then(load);
+      } }),
+      btn('plus', T('Новая награда в Twitch'), { onclick: function () {
         var t = prompt(T('Название новой награды (до 45 символов):'), '');
         if (!t) return;
         var c = Number(prompt(T('Стоимость в баллах:'), '1000'));
@@ -1623,7 +1942,7 @@
     if (!list.length) root.appendChild(h('div', { class: 'card' }, h('div', { class: 'empty', text: T('Таких наград нет') })));
     list.forEach(function (r) { root.appendChild(rewardCard(r)); });
     root.appendChild(h('p', { class: 'hint', style: 'margin-top:16px' }, T('Награды загружаются из Twitch. Новые награды по умолчанию '), h('b', { text: T('выключены') }), T(' в боте — включите и назначьте им звук. Режим «С видео» показывает выбранное видео/GIF, «Только звук» — проигрывает только звук.')));
-    root.appendChild(h('p', { class: 'hint' }, T('Метка «Другое приложение» означает, что награду создал Sound Alerts или другой сервис: бот может на неё реагировать, но изменить её в Twitch не может.')));
+    root.appendChild(h('p', { class: 'hint' }, T('Значок «Другое приложение» означает, что награду создал Sound Alerts или другой сервис: бот может на неё реагировать, но изменить её в Twitch не может.')));
   }
 
   function mediaName(id) {
@@ -1655,7 +1974,11 @@
 
     // Короткая сводка: что играет.
     var videoName = r.play_mode !== 'audio' ? mediaName(r.video_id) : '';
+    var memeMeta = r.meme_mode === 'both' ? T('выбор мема: каталог + Klipy')
+      : r.meme_mode === 'catalog' ? T('выбор мема: каталог')
+      : r.meme_mode === 'klipy' ? T('выбор мема: Klipy') : '';
     var meta = h('div', { class: 'rw-meta' },
+      memeMeta ? h('span', null, icon('star'), memeMeta) : null,
       videoName ? h('span', null, icon('video'), videoName) : null,
       mediaName(r.media_id) ? h('span', null, icon('sound'), mediaName(r.media_id)) : null,
       r.tts ? h('span', null, icon('voice'), T('озвучивает текст')) : null,
@@ -1668,7 +1991,7 @@
         h('div', { class: 'reward-title' }, h('span', { text: r.title }), h('span', { class: 'rw-cost', text: T('{0} баллов', [r.cost]) }), badges), meta),
       h('div', { class: 'rw-ctl' },
         h('label', null, enLabel, enabled),
-        btn('play', T('Тест'), { class: 'small', onclick: function () { act(post('/api/rewards/' + encodeURIComponent(r.id) + '/test'), T('Тест добавлен в очередь')); } }),
+        btn('play', T('Проверить'), { class: 'small', onclick: function () { act(post('/api/rewards/' + encodeURIComponent(r.id) + '/test'), T('Проверка добавлена в очередь')); } }),
         h('button', { class: 'ghost small sq', title: open ? T('Свернуть') : T('Настроить'), 'aria-label': open ? T('Свернуть') : T('Настроить'), 'aria-expanded': open ? 'true' : 'false', onclick: toggleOpen }, icon('chev', 'chev')))));
 
     // Предупреждения видны и в свёрнутой карточке.
@@ -1689,7 +2012,7 @@
     var onlineMedia = [r.video_id, r.media_id].map(function (id) { return id && S.media.find(function (m) { return m.id === id && m.source === 'klipy'; }); }).filter(Boolean)[0];
     var fallbackOk = !!(r.media_id && S.media.some(function (m) { return m.id === r.media_id && m.kind === 'audio' && m.source !== 'klipy'; }));
     var effectiveMode = hasVisual ? r.play_mode : 'audio';
-    var chroma = h('input', { type: 'checkbox', checked: !!r.chroma_key, onchange: function () { saveReward(r.id, { chroma_key: chroma.checked }); } });
+    var chroma = h('input', { type: 'checkbox', class: 'toggle sm', checked: !!r.chroma_key, onchange: function () { saveReward(r.id, { chroma_key: chroma.checked }); } });
     var chromaField = h('label', { class: 'check', title: T('Для видео на зелёном фоне (green screen): зелёный станет прозрачным') }, chroma, T('Убрать зелёный фон (хромакей)'));
     var modeBtn = function (mode, ic, text) {
       return h('button', { class: 'small' + (effectiveMode === mode ? ' active' : ''), disabled: mode === 'video' && !hasVisual,
@@ -1698,7 +2021,7 @@
     };
     var modeSwitch = h('div', { class: 'field' }, h('label', { text: T('Воспроизведение') }),
       h('div', { class: 'tabs', style: 'margin:0;align-self:flex-start' }, modeBtn('video', 'video', T('С видео')), modeBtn('audio', 'sound', T('Только звук'))),
-      S.settings.audioOnly ? h('span', { class: 'hint', text: T('Сейчас видео выключено для всех наград (Пульт → Видео)') }) : null);
+      S.settings.audioOnly ? h('span', { class: 'hint', text: T('Сейчас видео выключено для всех наград («Эфир» → Видео)') }) : null);
     var sound = h('select', { onchange: function () { saveReward(r.id, { sound_id: sound.value || null }); } }, mediaOptions(r.sound_id, function (m) { return m.kind === 'audio'; }));
     var volLabel = h('output', { text: r.volume + '%' });
     var vol = h('input', { type: 'range', min: 0, max: 100, value: r.volume, 'aria-label': T('Громкость: '), oninput: function () { volLabel.textContent = vol.value + '%'; }, onchange: function () { saveReward(r.id, { volume: Number(vol.value) }); } });
@@ -1714,13 +2037,44 @@
       : r.manageable || isLocal || raw.is_user_input_required ? T('Голос и проверка текста — в разделе «Озвучка»')
         : T('Включите у этой награды на Twitch «Требовать ввод текста» — иначе зритель не сможет написать текст.');
 
+    // 2.34.0: выбор мема зрителем
+    var memeMode = r.meme_mode || 'off';
+    var memeOn = memeMode !== 'off';
+    var memeKlipyOn = memeMode === 'both' || memeMode === 'klipy';
+    var memeModeSel = h('select', { onchange: function () { saveReward(r.id, { meme_mode: memeModeSel.value }).then(function () { load(); }); } }, [
+      h('option', { value: 'off', text: T('Обычная награда (выбранный файл)'), selected: memeMode === 'off' }),
+      h('option', { value: 'both', text: T('Каталог + поиск в Klipy (рекомендуется)'), selected: memeMode === 'both' }),
+      h('option', { value: 'catalog', text: T('Только из каталога Медиатеки'), selected: memeMode === 'catalog' }),
+      h('option', { value: 'klipy', text: T('Только поиск в Klipy и ссылки klipy.com'), selected: memeMode === 'klipy' }),
+    ]);
+    var memeType = r.meme_klipy_type || 'clips_or_gifs';
+    var memeTypeSel = h('select', { onchange: function () { saveReward(r.id, { meme_klipy_type: memeTypeSel.value }); } }, [
+      h('option', { value: 'clips_or_gifs', text: T('Видео-клипы со звуком (если нет — GIF)'), selected: memeType === 'clips_or_gifs' }),
+      h('option', { value: 'clips', text: T('Только видео-клипы со звуком'), selected: memeType === 'clips' }),
+      h('option', { value: 'gifs', text: T('Только GIF (без чужого звука)'), selected: memeType === 'gifs' }),
+      h('option', { value: 'stickers', text: T('Только стикеры'), selected: memeType === 'stickers' }),
+    ]);
+    var memeRev = toggle(!!r.meme_review, function (v) { saveReward(r.id, { meme_review: v }); }, T('Проверять в доке перед показом'));
+
     var body = h('div', { class: 'reward-body' });
     if (r.prompt) body.appendChild(h('div', { class: 'muted small prompt', text: r.prompt }));
     warns.forEach(function (w) { body.appendChild(w); });
+    if (memeOn && !r.manageable && !isLocal && !raw.is_user_input_required) {
+      body.appendChild(h('div', { class: 'warnbox', text: T('Включите у этой награды на Twitch «Требовать ввод текста» — иначе зритель не сможет выбрать мем.') }));
+    }
+    if (memeKlipyOn && !S.settings.klipyApiKey) {
+      body.appendChild(h('div', { class: 'warnbox', text: T('Чтобы работал поиск мемов в Klipy, вставьте ключ API в «Настройки» → «Ключи сервисов».') }));
+    } else if (memeKlipyOn && S.settings.klipyContentFilter === 'off') {
+      body.appendChild(h('div', { class: 'warnbox', text: T('Фильтр контента Klipy сейчас выключен — для поиска зрителей лучше поставить «Средний» или «Строгий» в «Настройки» → «Ключи сервисов».') }));
+    }
     if (onlineMedia) body.appendChild(h('div', { class: fallbackOk ? 'infobox' : 'warnbox', text: fallbackOk
       ? T('🌐 «{0}» показывается онлайн с сервера Klipy. Если Klipy недоступен — сыграет «Звук (основной файл)».', [onlineMedia.name])
       : T('🌐 «{0}» показывается онлайн с сервера Klipy. Выберите «Звук (основной файл)» — он сыграет, если Klipy или интернет недоступны; иначе оповещения не будет.', [onlineMedia.name]) }));
     body.appendChild(h('div', { class: 'col' }, h('h3', { text: T('Что показывать') }),
+      h('div', { class: 'field' }, h('label', { text: T('Выбор мема зрителем') }), memeModeSel,
+        h('span', { class: 'hint', text: T('Зритель пишет номер/название из каталога (!мемы), ссылку с klipy.com или слово для поиска. Если не нашлось — баллы возвращаются.') })),
+      memeKlipyOn ? h('div', { class: 'field' }, h('label', { text: T('Формат мемов в Klipy') }), memeTypeSel) : null,
+      memeOn ? opt(T('Проверять в доке перед показом'), T('По умолчанию выкл. — мем показывается сразу (защищают фильтр Klipy и чёрный список слов).'), memeRev) : null,
       modeSwitch,
       h('div', { class: 'field' }, h('label', { text: T('Звук (основной файл)') }), media),
       h('div', { class: 'field' }, h('label', { text: T('Видео / GIF / картинка') }), video, h('span', { class: 'hint', text: T('В режиме «С видео» у видео играет его собственный звук') })),
@@ -1738,11 +2092,17 @@
       opt(T('Озвучить текст зрителя'), ttsHint, tts)));
 
     var actions = h('div', { class: 'reward-actions' },
-      btn('play', T('Тест'), { class: 'primary small', onclick: function () { act(post('/api/rewards/' + encodeURIComponent(r.id) + '/test'), T('Тест добавлен в очередь')); } }),
-      btn('bolt', T('Симулировать событие Twitch'), { class: 'small', title: T('Проверка всего пути обработки (включено/выключено, режим, очередь) без списания баллов'), onclick: function () {
-        act(post('/api/rewards/' + encodeURIComponent(r.id) + '/simulate', { user: 'test_viewer' })).then(function (res) {
-          var m = { queued: T('Событие обработано и поставлено в очередь'), ignored: T('Событие получено, но награда выключена или не настроена'), observed: T('Режим наблюдения: событие записано без воспроизведения'), skipped: T('Пропущено (очередь/антиспам)'), failed: T('Ошибка: проверьте медиафайл') };
-          toast(m[res.result] || (T('Результат: {0}', [res.result])), res.result === 'queued' ? 'ok' : '');
+      btn('play', T('Проверить'), { class: 'primary small', onclick: function () { act(post('/api/rewards/' + encodeURIComponent(r.id) + '/test'), T('Проверка добавлена в очередь')); } }),
+      btn('bolt', T('Проверить как настоящее событие Twitch'), { class: 'small', title: T('Проверка всего пути обработки (включено/выключено, режим, очередь) без списания баллов'), onclick: function () {
+        var inp = '';
+        if (r.meme_mode && r.meme_mode !== 'off') {
+          var ask = prompt(T('Что написал зритель (номер из каталога, название, ссылка klipy.com или слово для поиска):'), '1');
+          if (ask === null) return;
+          inp = ask;
+        }
+        act(post('/api/rewards/' + encodeURIComponent(r.id) + '/simulate', { user: 'test_viewer', input: inp })).then(function (res) {
+          var m = { queued: T('Событие обработано и поставлено в очередь'), held: T('Отправлено на проверку в док'), ignored: T('Событие получено, но награда выключена или не настроена'), observed: T('Режим наблюдения: событие записано без воспроизведения'), skipped: T('Пропущено (очередь/антиспам)'), failed: T('Ошибка: проверьте медиафайл') };
+          toast(m[res.result] || (T('Результат: {0}', [res.result])), res.result === 'queued' || res.result === 'held' ? 'ok' : '');
         });
       } }));
     if (!isLocal && !r.manageable) {
@@ -1804,7 +2164,7 @@
     var el = h(isVideo ? 'video' : 'audio', { class: 'transcode-preview', preload: 'auto', playsinline: true });
     var bar = h('progress', { class: 'transcode-bar', max: 100, value: 0 });
     var status = h('p', { class: 'small muted', text: T('Нажмите «Начать».') });
-    var replace = h('input', { type: 'checkbox', checked: true });
+    var replace = h('input', { type: 'checkbox', class: 'toggle sm', checked: true });
     var running = false, cancelled = false, rec = null, ctx = null, tick = 0, guard = 0;
     var canvas = null, drawTimer = 0, sawPicture = false, samples = 0;
     function noPictureMsg() {
@@ -1954,6 +2314,7 @@
     var dz = h('div', { class: 'dropzone', onclick: function () { fileInput.click(); } },
       h('div', { text: T('Перетащите файлы сюда или нажмите для выбора') }),
       h('div', { class: 'small', text: T('MP3, WAV, OGG, M4A, WebM, MP4 (H.264; другие кодеки — кнопкой «Перекодировать»), GIF, PNG, JPG, WebP — до 200 МБ') }));
+    kbdClick(dz);
     dz.addEventListener('dragover', function (e) { e.preventDefault(); dz.classList.add('over'); });
     dz.addEventListener('dragleave', function () { dz.classList.remove('over'); });
     dz.addEventListener('drop', function (e) { e.preventDefault(); dz.classList.remove('over'); uploadFiles(e.dataTransfer.files); });
@@ -1961,6 +2322,8 @@
     root.appendChild(fileInput);
 
     if (!S.media.length) { root.appendChild(h('div', { class: 'card' }, h('div', { class: 'empty', text: T('Файлов пока нет') }))); return; }
+    var catCount = S.media.filter(function (x) { return !!x.in_catalog && x.status !== 'broken'; }).length;
+    root.appendChild(h('p', { class: 'small muted', style: 'margin:0 0 10px', text: T('В каталоге мемов для зрителей (!мемы и Живая панель): {0}. Нажмите «В каталог» на нужных карточках ниже.', [catCount]) }));
     var grid = h('div', { class: 'media-grid' });
     S.media.forEach(function (m) {
       var url = '/media/' + m.id;
@@ -1985,13 +2348,19 @@
         h('div', { class: 'media-preview' }, prev),
         h('div', { class: 'media-info' },
           h('div', { class: 'media-name', text: m.name }),
-          h('div', { class: 'row small muted' }, st, { audio: T('звук'), video: T('видео'), image: T('изображение') }[m.kind], '·', m.source === 'klipy' ? T('онлайн') : fmtSize(m.size), '·', fmtDur(m.duration_ms)),
+          h('div', { class: 'row small muted' }, st, m.catalogIndex ? h('span', { class: 'badge accent', text: T('#{0} в каталоге', [m.catalogIndex]) }) : null, { audio: T('звук'), video: T('видео'), image: T('изображение') }[m.kind], '·', m.source === 'klipy' ? T('онлайн') : fmtSize(m.size), '·', fmtDur(m.duration_ms)),
           origin ? h('div', { class: 'small muted' }, T('Источник: '), m.source_url ? h('a', { href: m.source_url, target: '_blank', rel: 'noopener noreferrer', text: origin }) : origin) : null,
           m.attribution && m.source === 'freesound' ? h('div', { class: 'small muted', text: m.attribution }) : null,
           m.status_msg ? h('div', { class: 'small ' + (m.status === 'broken' ? 'bad-text' : 'warn-text'), text: m.status_msg }) : null,
           h('div', { class: 'small muted', text: m.usedBy.length ? T('Используется: {0}', [m.usedBy.join(', ')]) : T('Не используется') }),
           h('div', { class: 'media-actions' },
-            btn('play', T('В {0}', [appShort()]), { class: 'small primary', onclick: function () { act(post('/api/media/' + m.id + '/test'), T('Отправлено в overlay')); } }),
+            btn('play', T('В {0}', [appShort()]), { class: 'small primary', onclick: function () { act(post('/api/media/' + m.id + '/test'), T('Отправлено на экран стрима')); } }),
+            m.status !== 'broken' ? h('button', {
+              class: 'small' + (m.in_catalog ? ' active' : ''),
+              text: m.in_catalog ? T('В каталоге ✓') : T('В каталог'),
+              title: m.in_catalog ? T('Убрать из каталога мемов (!мемы)') : T('Добавить в каталог мемов для зрителей (!мемы и Живая панель)'),
+              onclick: function () { act(post('/api/media/' + m.id + '/catalog', { inCatalog: !m.in_catalog }), m.in_catalog ? T('Убрано из каталога') : T('Добавлено в каталог мемов')).then(load); }
+            }) : null,
             // Перекодирование: для видео всегда, для звука — если с ним проблема.
             m.source !== 'klipy' && (m.kind === 'video' || (m.kind === 'audio' && m.status !== 'ok')) && !m.panelCantRead
               ? h('button', { class: 'small' + (m.status !== 'ok' ? ' warn-btn' : ''), text: T('Перекодировать'), title: T('Пересохранить в WebM, который понимают OBS и Streamlabs'), onclick: function () { transcodeMedia(m); } })
@@ -2044,7 +2413,7 @@
 
   function addedActions(row) {
     return h('div', { class: 'row small' }, h('span', { class: 'badge ok', text: T('в медиатеке') }),
-      h('button', { class: 'small', text: T('▶ В {0}', [appShort()]), onclick: function () { act(post('/api/media/' + row.id + '/test'), T('Отправлено в overlay')); } }),
+      h('button', { class: 'small', text: T('▶ В {0}', [appShort()]), onclick: function () { act(post('/api/media/' + row.id + '/test'), T('Отправлено на экран стрима')); } }),
       h('button', { class: 'small primary', text: T('＋ Награда'), title: T('Создать награду в Twitch с этим файлом'), onclick: function () { createRewardWith(row); } }));
   }
 
@@ -2094,8 +2463,10 @@
     F.kres.forEach(function (it) {
       var prev = h('div', { class: 'media-preview', title: it.play.kind === 'video' ? T('Нажмите, чтобы посмотреть со звуком') : '' },
         h('img', { src: it.thumb, alt: '', loading: 'lazy' }), it.play.kind === 'video' ? h('span', { class: 'play-hint', text: T('▶ со звуком') }) : null);
+      if (it.play.kind === 'video') kbdClick(prev, T('Нажмите, чтобы посмотреть со звуком'));
       if (it.play.kind === 'video') prev.addEventListener('click', function () {
         if (prev.querySelector('video')) return;
+        prev.removeAttribute('role'); prev.removeAttribute('tabindex'); prev.removeAttribute('aria-label');
         clear(prev).appendChild(h('video', { src: it.play.url, controls: true, autoplay: true, playsinline: true }));
       });
       var actions = h('div', { class: 'media-actions' });
@@ -2134,7 +2505,7 @@
       }, function (e) { toast(e.message, 'bad'); }).then(function () { F.floading = false; renderFind(); });
     };
     input.addEventListener('keydown', function (e) { if (e.key === 'Enter') search(1); });
-    var commercial = h('input', { type: 'checkbox', checked: F.fcommercial, onchange: function () { F.fcommercial = commercial.checked; } });
+    var commercial = h('input', { type: 'checkbox', class: 'toggle sm', checked: F.fcommercial, onchange: function () { F.fcommercial = commercial.checked; } });
     root.appendChild(h('div', { class: 'card' },
       h('div', { class: 'find-bar' }, input, h('button', { class: 'primary', text: F.floading ? T('Поиск…') : T('Найти'), disabled: F.floading, onclick: function () { search(1); } })),
       h('label', { class: 'check', style: 'margin:10px 0 0' }, commercial, T('Только звуки, которые можно использовать на стриме с монетизацией (CC0 и CC BY)')),
@@ -2198,15 +2569,56 @@
   }
 
   // Модальное окно (одно на странице).
+  var modalReturnFocus = null;
+  function modalFocusables(box) {
+    return Array.prototype.filter.call(box.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]'), function (el) {
+      return !el.disabled && el.getAttribute('tabindex') !== '-1' && !el.hidden && el.offsetParent !== null;
+    });
+  }
+  function modalKeydown(e) {
+    var box = $('modal');
+    if (!box) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (updateBusy()) return;
+      // Esc = «Отмена»: первая кнопка без primary; если кнопка одна — она же
+      var acts = Array.prototype.slice.call(box.querySelectorAll('.modal-actions button'));
+      var cancel = acts.filter(function (b) { return !b.classList.contains('primary') && !b.disabled; })[0] || (acts.length === 1 && !acts[0].disabled ? acts[0] : null);
+      if (cancel) cancel.click(); else closeModal();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    var list = modalFocusables(box);
+    if (!list.length) { e.preventDefault(); return; }
+    var first = list[0], last = list[list.length - 1], cur = document.activeElement;
+    if (!box.contains(cur)) { e.preventDefault(); first.focus(); }
+    else if (e.shiftKey && cur === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && cur === last) { e.preventDefault(); first.focus(); }
+  }
+  // Модальное окно (одно на странице): фокус внутрь, Tab не уходит наружу, Esc закрывает, фокус возвращается.
   function modal(title, body, buttons) {
-    closeModal();
-    var box = h('div', { class: 'modal-back', id: 'modal' },
-      h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' },
-        h('h2', { text: title }), body, h('div', { class: 'row modal-actions' }, buttons)));
+    var prev = document.activeElement, keep = modalReturnFocus;
+    closeModal(true);
+    modalReturnFocus = (prev && prev !== document.body && !prev.closest('#modal')) ? prev : keep;
+    var titleEl = h('h2', { id: 'modal-title', text: title });
+    var dlg = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'modal-title', tabindex: '-1' },
+      titleEl, body, h('div', { class: 'row modal-actions' }, buttons));
+    var box = h('div', { class: 'modal-back', id: 'modal' }, dlg);
     box.addEventListener('click', function (e) { if (e.target === box && !updateBusy()) closeModal(); });
     document.body.appendChild(box);
+    document.addEventListener('keydown', modalKeydown, true);
+    var target = dlg.querySelector('input:not([type=hidden]), textarea, select') || dlg.querySelector('.modal-actions button.primary') || dlg.querySelector('.modal-actions button') || dlg;
+    try { target.focus(); } catch (e) { /* */ }
   }
-  function closeModal() { var m = $('modal'); if (m) m.remove(); }
+  function closeModal(replacing) {
+    var m = $('modal');
+    document.removeEventListener('keydown', modalKeydown, true);
+    if (!m) return;
+    m.remove();
+    if (replacing === true) return;
+    var back = modalReturnFocus; modalReturnFocus = null;
+    if (back && document.contains(back)) { try { back.focus(); } catch (e) { /* */ } }
+  }
   function updateBusy() { var u = S && S.update; return !!u && ['download', 'unpack', 'copy', 'deps', 'launcher', 'restart'].indexOf(u.step) >= 0; }
 
   var whatsNewShown = false;
@@ -2304,9 +2716,17 @@
       h('p', null, T('Установлена версия '), h('b', { text: u.current || S.status.version }), ' · ', h('span', { class: 'muted', text: status + (u.lastCheckAt ? ' (' + fmtTime(u.lastCheckAt) + ')' : '') })),
       settingField(T('Проверять обновления автоматически (раз в 6 часов)'), 'autoUpdateCheck', { type: 'check' }),
       u.reason ? h('p', { class: 'small muted', text: u.reason }) : null,
-      h('h3', { style: 'margin-top:14px', text: T('История изменений') }),
-      changesList(S.changelog || []),
       h('p', { class: 'small muted', style: 'margin-top:12px' }, T('Исходный код: '), extLink(L.repo, 'GitHub', 'plain')));
+  }
+
+  /** История изменений: сначала только последняя версия, остальное — по кнопке (без перезагрузки). */
+  var changelogAll = false;
+  function changelogCard() {
+    var list = S.changelog || [];
+    return h('div', { class: 'card' }, h('h2', { text: T('История изменений') }),
+      changesList(changelogAll ? list : list.slice(0, 1)),
+      list.length > 1 ? h('button', { class: 'small', text: changelogAll ? T('Свернуть историю') : T('Показать всю историю'),
+        onclick: function () { changelogAll = !changelogAll; renderSettings(); } }) : null);
   }
 
   // ---------------- Настройки ----------------
@@ -2322,6 +2742,7 @@
       var val = opts.scale ? s[key] / opts.scale : s[key];
       inp = h('input', { type: opts.type || 'text', value: val, min: opts.min, max: opts.max, step: opts.step });
     }
+    inp.setAttribute('aria-label', label);
     inp.addEventListener('change', function () {
       var v = inp.value;
       if (opts.type === 'number') v = Number(v) * (opts.scale || 1);
@@ -2410,31 +2831,133 @@
       hint);
   }
 
+  /** Объединённый раздел «Оповещения» (2.46.0): Награды, События Twitch, Озвучка и визуальный пикер экрана 3×3. */
+  function renderAlertsScreenTab(root) {
+    var POS_MAP = {
+      'top-left': [T('Сверху слева'), 4, 6], 'top': [T('Сверху'), 38, 6], 'top-right': [T('Сверху справа'), 72, 6],
+      'left': [T('Слева'), 4, 38], 'center': [T('По центру'), 38, 38], 'right': [T('Справа'), 72, 38],
+      'bottom-left': [T('Снизу слева'), 4, 70], 'bottom': [T('Снизу'), 38, 70], 'bottom-right': [T('Снизу справа'), 72, 70],
+    };
+    var posKey = S.settings.overlayPosition || 'center';
+    var wPct = Number(S.settings.overlayMaxWidthPct) || 60;
+    var hPct = Number(S.settings.overlayMaxHeightPct) || 60;
+    var vol = Number(S.settings.masterVolume); if (!isFinite(vol)) vol = 100;
+    var p = POS_MAP[posKey] || POS_MAP.center;
+    var ghost = h('div', { class: 'alert-ghost' }, h('span', { text: T('Алерт') }), h('span', { class: 'small', text: p[0] }));
+    var updateGhost = function () {
+      var curP = POS_MAP[S.settings.overlayPosition || 'center'] || POS_MAP.center;
+      var gw = Math.max(14, Math.min(44, Math.round(Number(S.settings.overlayMaxWidthPct || 60) * 0.42)));
+      var gh = Math.max(16, Math.min(44, Math.round(Number(S.settings.overlayMaxHeightPct || 60) * 0.42)));
+      ghost.style.left = curP[1] + '%';
+      ghost.style.top = curP[2] + '%';
+      ghost.style.width = gw + '%';
+      ghost.style.height = gh + '%';
+      ghost.lastChild.textContent = curP[0];
+    };
+    var screen = h('div', { class: 'screen-169' },
+      h('div', { class: 'zone-cam', text: T('Вебка') }),
+      h('div', { class: 'zone-chat', text: T('Чат') }));
+    Object.keys(POS_MAP).forEach(function (k) {
+      screen.appendChild(h('button', {
+        class: 'pos-cell' + (posKey === k ? ' active' : ''), title: POS_MAP[k][0], 'aria-label': POS_MAP[k][0],
+        onclick: function () { saveSetting('overlayPosition', k).then(function () { renderAlertsScreenTab(clear(root)); }); },
+      }));
+    });
+    screen.appendChild(ghost);
+    requestAnimationFrame(updateGhost);
+
+    var vlOut = h('b', { class: 'mono', text: Math.round(vol) + '%' });
+    var wOut = h('b', { class: 'mono', text: Math.round(wPct) + '%' });
+    var hOut = h('b', { class: 'mono', text: Math.round(hPct) + '%' });
+    var vlIn = h('input', { type: 'range', min: '0', max: '100', value: String(Math.round(vol)), 'aria-label': T('Общая громкость, %'), oninput: function () { vlOut.textContent = vlIn.value + '%'; }, onchange: function () { saveSetting('masterVolume', Number(vlIn.value)); } });
+    var wIn = h('input', { type: 'range', min: '5', max: '100', value: String(Math.round(wPct)), 'aria-label': T('Макс. ширина, % экрана'), oninput: function () { wOut.textContent = wIn.value + '%'; S.settings.overlayMaxWidthPct = Number(wIn.value); updateGhost(); }, onchange: function () { saveSetting('overlayMaxWidthPct', Number(wIn.value)); } });
+    var hIn = h('input', { type: 'range', min: '5', max: '100', value: String(Math.round(hPct)), 'aria-label': T('Макс. высота, % экрана'), oninput: function () { hOut.textContent = hIn.value + '%'; S.settings.overlayMaxHeightPct = Number(hIn.value); updateGhost(); }, onchange: function () { saveSetting('overlayMaxHeightPct', Number(hIn.value)); } });
+
+    root.appendChild(h('div', { class: 'card hero' },
+      h('div', { class: 'pos-layout' },
+        h('div', null,
+          h('h2', { text: T('Положение оповещений на экране 16:9') }),
+          screen,
+          h('p', { class: 'hint', style: 'margin-top:8px', text: T('Нажмите на нужную зону, чтобы перенести оповещение. Пунктиром отмечены места вебки и чата.') })),
+        h('div', null,
+          h('h2', { text: T('Размер и громкость') }),
+          h('div', { class: 'opt' }, h('div', { class: 'opt-t', text: T('Общая громкость, %') }), vlOut), vlIn,
+          h('div', { class: 'opt' }, h('div', { class: 'opt-t', text: T('Макс. ширина, % экрана') }), wOut), wIn,
+          h('div', { class: 'opt' }, h('div', { class: 'opt-t', text: T('Макс. высота, % экрана') }), hOut), hIn,
+          h('div', { class: 'row', style: 'margin-top:16px' },
+            btn('play', T('Проверить оповещение'), { class: 'primary', onclick: function () { act(post('/api/test'), T('Проверка добавлена в очередь')); } }),
+            h('button', { class: 'ghost', text: T('Все настройки оповещений →'), onclick: function () { goTo('settings', 'alerts'); } }))))));
+  }
+
+  function renderAlerts() {
+    var root = clear($('page-alerts'));
+    var tabs = [['rewards', T('Награды'), S.rewards.length]];
+    if (moduleOn('streamAlerts')) tabs.push(['events', T('События Twitch')]);
+    if (moduleOn('tts')) tabs.push(['voice', T('Озвучка')]);
+    tabs.push(['screen', T('Экран и громкость')]);
+    if (!tabs.some(function (t) { return t[0] === TABS.alerts; })) TABS.alerts = 'rewards';
+    root.appendChild(pageHead(T('Оповещения'), T('Награды, события Twitch, озвучка и расположение на экране в одном месте.')));
+    root.appendChild(pageTabs(tabs, TABS.alerts, function (t) { TABS.alerts = t; renderAlerts(); }));
+    var sub = h('div', { id: 'alerts-sub' });
+    root.appendChild(sub);
+    if (TABS.alerts === 'rewards') renderRewards();
+    else if (TABS.alerts === 'events') renderStreamAlerts();
+    else if (TABS.alerts === 'voice') renderVoice();
+    else renderAlertsScreenTab(sub);
+  }
+
   function renderSettings() {
     var root = clear($('page-settings'));
     clientIdShown = false;
     clearTimeout(clientIdTimer);
+    var stabs = [['main', T('Основное')], ['twitch', 'Twitch'], ['alerts', T('Оповещения')], ['keys', T('Ключи сервисов')], ['telegram', 'Telegram']];
+    stabs.push(['system', T('Система')]);
+    if (!stabs.some(function (x) { return x[0] === TABS.settings; })) TABS.settings = 'main';
     var tab = TABS.settings;
     root.appendChild(pageHead(T('Настройки')));
-    root.appendChild(pageTabs([['main', T('Основное')], ['twitch', 'Twitch'], ['alerts', T('Оповещения')], ['keys', T('Ключи сервисов')], ['system', T('Система')]], tab,
-      function (t) { TABS.settings = t; renderSettings(); }));
+    root.appendChild(pageTabs(stabs, tab, function (t) { TABS.settings = t; renderSettings(); }));
 
     if (tab === 'main') {
       var langSel = h('select', { 'aria-label': 'Language / Язык' }, I18N.languages.map(function (l) { return h('option', { value: l.id, text: l.name, selected: I18N.lang() === l.id }); }));
       langSel.addEventListener('change', function () { setLanguage(langSel.value); });
       var cur = S.settings.panelTheme || 'amethyst';
-      var palettes = h('div', { class: 'palette-pick', role: 'group' }, [['amethyst', T('Аметист')], ['midnight', T('Полночь')], ['graphite', T('Графит')]].map(function (p) {
-        return h('button', { class: cur === p[0] ? 'active' : '', 'aria-pressed': cur === p[0] ? 'true' : 'false', onclick: function () {
+      var curMot = S.settings.panelMotion || 'live';
+      var curW = S.settings.panelWidth || 'wide';
+      var isCollapsed = $('app-layout') ? $('app-layout').classList.contains('collapsed') : false;
+      var palDefs = [
+        ['neon', T('Неон OLED'), 'ne', T('Спокойный неоновый OLED-режим')],
+        ['amethyst', T('Аметист'), 'am', T('Классика бота')],
+        ['midnight', T('Полночь'), 'mn', T('Прохладный синий')],
+        ['graphite', T('Графит'), 'gp', T('Строгий серый')],
+      ];
+      var palettes = h('div', { class: 'palette-cards', role: 'group' }, palDefs.map(function (p) {
+        return h('button', { class: 'pal-card' + (cur === p[0] ? ' active' : ''), 'aria-pressed': cur === p[0] ? 'true' : 'false', onclick: function () {
           saveSetting('panelTheme', p[0]).then(function () { applyPalette(); renderSettings(); });
-        } }, h('i', { class: 'p-' + p[0] }), p[1]);
+        } },
+          h('div', { class: 'pal-swatch' }, h('i', { class: 'sw-' + p[2] + '-1' }), h('i', { class: 'sw-' + p[2] + '-2' }), h('i', { class: 'sw-' + p[2] + '-3' }), h('i', { class: 'sw-' + p[2] + '-4' })),
+          h('b', { text: p[1] }),
+          h('span', { class: 'hint', text: p[3] }));
+      }));
+      var motionPick = h('div', { class: 'tabs', role: 'group', style: 'margin:0' }, [['vivid', T('Живые')], ['calm', T('Спокойные')], ['off', T('Минимум')]].map(function (m) {
+        return h('button', { class: curMot === m[0] ? 'active' : '', 'aria-pressed': curMot === m[0] ? 'true' : 'false', text: m[1], onclick: function () {
+          saveSetting('panelMotion', m[0]).then(function () { applyAppearance(); renderSettings(); });
+        } });
+      }));
+      var widthPick = h('div', { class: 'tabs', role: 'group', style: 'margin:0' }, [['wide', T('На весь экран')], ['compact', T('Компактный')]].map(function (w) {
+        return h('button', { class: curW === w[0] ? 'active' : '', 'aria-pressed': curW === w[0] ? 'true' : 'false', text: w[1], onclick: function () {
+          saveSetting('panelWidth', w[0]).then(function () { applyAppearance(); renderSettings(); moveTabInk(); });
+        } });
       }));
       root.appendChild(h('div', { class: 'grid cols-2' },
-        h('div', { class: 'stack' },
-          h('div', { class: 'card' }, h('h2', { text: 'Язык / Language' }),
-            h('div', { class: 'field', style: 'margin:0' }, langSel,
-              h('span', { class: 'hint', text: T('Язык панели, сообщений бота, служебного текста overlay и меню в трее. Применяется сразу, без перезапуска.') }))),
-          h('div', { class: 'card' }, h('h2', { text: T('Цвета панели') }), palettes,
-            h('p', { class: 'hint', style: 'margin:10px 0 0', text: T('Палитра панели и дока в OBS. Цвета состояний (зелёный, жёлтый, красный) одинаковые во всех вариантах.') }))),
+        h('div', { class: 'card' }, h('h2', { text: T('Внешний вид и язык') }),
+          h('div', { class: 'field' }, h('label', { text: 'Язык / Language' }), langSel,
+            h('span', { class: 'hint', text: T('Язык панели, сообщений бота, служебного текста экрана стрима и меню в трее. Применяется сразу, без перезапуска.') })),
+          h('div', { class: 'field', style: 'margin-bottom:14px' }, h('label', { text: T('Цвета панели') }), palettes,
+            h('span', { class: 'hint', text: T('Палитра панели и дока в OBS. Цвета состояний (зелёный, жёлтый, красный) одинаковые во всех вариантах.') })),
+          opt(T('Анимации интерфейса'), T('Только лёгкие CSS-переходы — без нагрузки на игры.'), motionPick),
+          opt(T('Ширина области'), T('На широком 16:9 / 4K мониторе убирает пустоту справа.'), widthPick),
+          opt(T('Свернуть меню в иконки'), T('Удобно на узком вертикальном мониторе.'), toggle(isCollapsed, function (v) { applySidebarCollapsed(v); }, T('Свернуть меню в иконки'))),
+          h('p', { class: 'small', style: 'margin:14px 0 0' }, setupAgainLink())),
         h('div', { class: 'card' }, h('h2', { text: T('Работа бота') }),
           settingField(T('Режим работы'), 'mode', { type: 'select', options: [['active', T('Активный — воспроизводить оповещения')], ['observe', T('Наблюдение — только записывать (для параллельной работы с Sound Alerts)')]] }),
           settingField(T('Только звук для всех наград (видео выключено)'), 'audioOnly', { type: 'check', hint: T('Быстрый общий выключатель видео, например для игровых сцен. Настройки наград при этом не меняются.') }),
@@ -2488,34 +3011,253 @@
           keyField(T('Ключ Freesound (звуки)'), 'freesoundApiKey', h('span', null, T('Бесплатно: '), h('a', { href: 'https://freesound.org/apiv2/apply', target: '_blank', rel: 'noopener noreferrer', text: 'freesound.org/apiv2/apply' }), T(' → строка «Client secret / Api key».'))),
           settingField(T('Фильтр контента Klipy'), 'klipyContentFilter', { type: 'select', options: [['high', T('Строгий')], ['medium', T('Средний (рекомендуется для Twitch)')], ['low', T('Мягкий')], ['off', T('Выключен')]] }),
           h('p', { class: 'small muted', text: T('Ключи хранятся только на этом компьютере, в журнал не записываются и в панели показываются не полностью.') })),
-        h('div', { class: 'card' }, h('h2', { text: T('Как это работает') }),
-          h('ul', { class: 'small muted' },
-            h('li', { text: T('Klipy: мемы не скачиваются (правила Klipy) — во время стрима OBS или Streamlabs загружает их с сервера Klipy. Назначьте награде запасной звук на случай сбоя.') }),
-            h('li', { text: T('Freesound: звуки скачиваются в медиатеку и работают без интернета. Автор и лицензия сохраняются.') }),
-            h('li', { text: T('По ссылке: прямой адрес файла скачивается в медиатеку. Ссылки на этот компьютер и локальную сеть запрещены.') })),
-          h('p', { class: 'small muted', style: 'margin:12px 0 0' }, T('Пароль OBS WebSocket — на странице '), goLink('OBS / Streamlabs', 'obs'), T(', токен Telegram — в '), goLink(T('«Стрим» → «Telegram»'), 'stream', 'telegram'), '.'))));
+        h('div', { class: 'stack' },
+          h('div', { class: 'card' }, h('h2', { text: T('Как это работает') }),
+            h('ul', { class: 'small muted' },
+              h('li', { text: T('Klipy: мемы не скачиваются (правила Klipy) — во время стрима OBS или Streamlabs загружает их с сервера Klipy. Назначьте награде запасной звук на случай сбоя.') }),
+              h('li', { text: T('Freesound: звуки скачиваются в медиатеку и работают без интернета. Автор и лицензия сохраняются.') }),
+              h('li', { text: T('По ссылке: прямой адрес файла скачивается в медиатеку. Ссылки на этот компьютер и локальную сеть запрещены.') })),
+            h('p', { class: 'small muted', style: 'margin:12px 0 0' }, T('Пароль OBS WebSocket — на странице '), goLink('OBS / Streamlabs', 'obs'), T(', токен Telegram — в '), goLink(T('«Настройки» → «Telegram»'), 'settings', 'telegram'), '.')))));
+    } else if (tab === 'telegram') {
+      root.appendChild(h('div', { class: 'grid cols-2' }, telegramCard()));
     } else {
       var autostart = toggle(!!S.autostart, function (v, el) {
         act(post('/api/autostart', { enabled: v }), v ? T('Автозапуск включён') : T('Автозапуск выключен')).then(null, function () { el.checked = !v; });
       }, T('Запускать бота вместе с Windows'));
       root.appendChild(h('div', { class: 'grid cols-2' },
-        h('div', { class: 'stack' }, updatesCard()),
+        h('div', { class: 'stack' }, updatesCard(), backupCard()),
         h('div', { class: 'stack' },
           h('div', { class: 'card' }, h('h2', { text: T('Система') }),
             opt(T('Запускать бота вместе с Windows'), null, autostart),
             h('div', { style: 'margin-top:12px' }, settingField(T('Локальный порт'), 'port', { type: 'number', min: 1024, max: 65535, hint: T('Изменение вступит в силу после перезапуска. Сервер доступен только с этого компьютера (127.0.0.1).') })),
             h('div', { class: 'row' },
               btn('folder', T('Папка логов'), { onclick: function () { act(post('/api/open-folder', { which: 'logs' })); } }),
-              btn('folder', T('Папка данных'), { onclick: function () { act(post('/api/open-folder', { which: 'data' })); } }),
-              btn('power', T('Остановить бота'), { class: 'danger', onclick: function () { if (confirm(T('Остановить бота? Оповещения перестанут работать до следующего запуска.'))) act(post('/api/shutdown'), T('Бот останавливается')); } })),
-            h('p', { class: 'small muted', style: 'margin:12px 0 0', text: T('Версия {0} · работает {1} мин', [S.status.version, Math.round(S.status.uptimeSec / 60)]) })),
-          backupCard())));
+              btn('folder', T('Папка данных'), { onclick: function () { act(post('/api/open-folder', { which: 'data' })); } })),
+            h('p', { class: 'small muted', style: 'margin:12px 0 0', text: T('Версия {0} · работает {1} мин', [S.status.version, Math.round(S.status.uptimeSec / 60)]) }),
+            h('div', { class: 'sys-danger' },
+              h('span', { class: 'small muted', text: T('Оповещения перестанут работать до следующего запуска.') }),
+              btn('power', T('Остановить бота'), { class: 'danger', onclick: function () { if (confirm(T('Остановить бота? Оповещения перестанут работать до следующего запуска.'))) act(post('/api/shutdown'), T('Бот останавливается')); } }))),
+          changelogCard())));
     }
   }
 
-  // ---------------- Озвучка (2.0.0: отдельный раздел) ----------------
+  // ---------------- События Twitch (2.42.0) ----------------
+  var streamAlertsLoading = false;
+  var streamAlertsSaveTimer = null;
+
+  function loadStreamAlerts() {
+    if (streamAlertsLoading) return;
+    streamAlertsLoading = true;
+    api('GET', '/api/stream-alerts').then(function (d) {
+      streamAlertsLoading = false;
+      S.streamAlerts = d;
+      if (page === 'events') renderStreamAlerts();
+    }, function (e) { streamAlertsLoading = false; toast(e.message, 'bad'); });
+  }
+
+  function saveStreamAlerts(nextCfg, opts) {
+    opts = opts || {};
+    var send = function () {
+      api('PUT', '/api/stream-alerts', nextCfg).then(function (d) {
+        S.streamAlerts = d;
+        if (!opts.silent) toast(T('Сохранено'), 'ok');
+        if (opts.rerender && page === 'events') renderStreamAlerts();
+      }, function (e) { toast(e.message, 'bad'); });
+    };
+    if (opts.debounce) {
+      clearTimeout(streamAlertsSaveTimer);
+      streamAlertsSaveTimer = setTimeout(send, 450);
+    } else {
+      clearTimeout(streamAlertsSaveTimer);
+      send();
+    }
+  }
+
+  function renderStreamAlerts() {
+    var root = clear(page === 'alerts' && TABS.alerts === 'events' && $('alerts-sub') ? $('alerts-sub') : $('page-events'));
+    if (!S.streamAlerts) {
+      root.appendChild(pageHead(T('События Twitch'), T('Оповещения на экране OBS и поздравления в чате вместо встроенных алертов Twitch.')));
+      root.appendChild(h('div', { class: 'card' }, h('p', { class: 'muted', text: T('Загрузка…') })));
+      loadStreamAlerts();
+      return;
+    }
+
+    var data = S.streamAlerts;
+    var cfg = data.config;
+    var subs = data.subscriptions || {};
+    var ch = data.channelAssets || { available: false, files: [], allBound: false };
+
+    var cloneCfg = function () { return JSON.parse(JSON.stringify(cfg)); };
+
+    root.appendChild(pageHead(
+      T('События Twitch'),
+      T('Оповещения о фолловерах, подписках, подарках, рейдах и битсах — в той же очереди и том же источнике overlay.html без новых источников в OBS.'),
+      [
+        h('label', { class: 'row', style: 'gap:8px' },
+          h('span', { class: 'small muted', text: cfg.enabled ? T('Включены') : T('Выключены') }),
+          toggle(!!cfg.enabled, function (v) {
+            var n = cloneCfg(); n.enabled = v; cfg.enabled = v;
+            saveStreamAlerts(n, { rerender: true });
+          }, T('Включить оповещения событий Twitch')))
+      ]
+    ));
+
+    // Карточка статуса EventSub по каждому типу событий
+    var subDefs = [
+      ['follow', T('Фолловеры')],
+      ['sub', T('Подписки')],
+      ['resub', T('Продления')],
+      ['gift', T('Подарки')],
+      ['raid', T('Рейды')],
+      ['cheer', T('Битсы')],
+    ];
+    var missingAny = false;
+    var pills = h('div', { class: 'sa-pills' });
+    subDefs.forEach(function (pair) {
+      var st = subs[pair[0]] || 'pending';
+      var cls = st === 'ok' ? 'ok' : st === 'missing_scope' ? 'warn' : st === 'error' ? 'bad' : '';
+      var note = st === 'ok' ? T('подключено')
+        : st === 'missing_scope' ? T('нужен повторный вход')
+        : st === 'logged_out' ? T('нет входа')
+        : st === 'error' ? T('ошибка')
+        : T('ожидание…');
+      if (st === 'missing_scope') missingAny = true;
+      pills.appendChild(h('span', { class: 'sa-pill ' + cls, text: '● ' + pair[1] + ' · ' + note }));
+    });
+    var statusCard = h('div', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('h2', { text: T('Приём событий от Twitch') }),
+        missingAny ? btn('plug', T('Войти заново (для прав)'), { class: 'small primary', onclick: function () { goTo('settings', 'twitch'); } }) : null),
+      h('p', { class: 'small muted', text: T('Чтобы оповещения не дублировались, отключите старый источник встроенных алертов Twitch в OBS или Streamlabs — экран бота overlay.html покажет всё сам.') }),
+      pills);
+    root.appendChild(statusCard);
+
+    // Общие настройки
+    var volOut = h('span', { text: cfg.volume + '%' });
+    var volIn = h('input', { type: 'range', min: '0', max: '100', value: String(cfg.volume) });
+    volIn.addEventListener('input', function () {
+      volOut.textContent = volIn.value + '%';
+      cfg.volume = Number(volIn.value);
+      saveStreamAlerts(cloneCfg(), { debounce: true, silent: true });
+    });
+    root.appendChild(h('div', { class: 'card' },
+      h('h2', { text: T('Общий вид и правила') }),
+      h('div', { class: 'form-grid' },
+        h('div', { class: 'field' },
+          h('label', { text: T('Оформление на экране') }),
+          tabsCtl([['neon', T('Неон')], ['clean', T('Чистый текст')]], cfg.style || 'neon', function (v) {
+            var n = cloneCfg(); n.style = v; cfg.style = v;
+            saveStreamAlerts(n, { rerender: true });
+          })),
+        h('div', { class: 'field' },
+          h('label', { text: T('Общая громкость событий') }),
+          h('div', { class: 'sa-vol' }, volIn, volOut))),
+      opt(T('Только во время эфира'), T('Не показывать и не писать в чат, когда стрим офлайн (кнопки «На экране» работают всегда).'),
+        toggle(!!cfg.onlyLive, function (v) { var n = cloneCfg(); n.onlyLive = v; cfg.onlyLive = v; saveStreamAlerts(n); }, T('Только во время эфира'))),
+      opt(T('Защита от повторных фолловеров'), T('Если зритель отпишется и сразу подпишется снова за этот стрим, оповещение не повторится.'),
+        toggle(!!cfg.antiRefollow, function (v) { var n = cloneCfg(); n.antiRefollow = v; cfg.antiRefollow = v; saveStreamAlerts(n); }, T('Защита от повторных фолловеров')))));
+
+    // Списки медиа из Медиатеки
+    var visuals = (S.media || []).filter(function (m) { return m.kind === 'video' || m.kind === 'image'; });
+    var audios = (S.media || []).filter(function (m) { return m.kind === 'audio'; });
+
+    var eventDefs = [
+      { id: 'follow', name: T('Новый фолловер'), color: '#FF3DD0', vars: '{user}', hasTts: false, minKind: null },
+      { id: 'sub', name: T('Новая подписка'), color: '#FFC83D', vars: '{user}, {tier}', hasTts: false, minKind: null },
+      { id: 'resub', name: T('Продление подписки'), color: '#FFC83D', vars: '{user}, {months}, {streak}, {tier}', hasTts: true, minKind: null },
+      { id: 'gift', name: T('Подарочные подписки'), color: '#B791FF', vars: '{user}, {count}, {total}, {tier}', hasTts: false, minKind: null },
+      { id: 'raid', name: T('Рейд на канал'), color: '#2EE6D6', vars: '{user}, {viewers}', hasTts: false, minKind: 'raid' },
+      { id: 'cheer', name: T('Битсы (Cheer)'), color: '#5CC8FF', vars: '{user}, {bits}', hasTts: true, minKind: 'cheer' },
+    ];
+
+    var grid = h('div', { class: 'sa-grid' });
+    eventDefs.forEach(function (def) {
+      var rule = cfg.events[def.id];
+      var updateRule = function (patch, opts) {
+        var n = cloneCfg();
+        for (var k in patch) { n.events[def.id][k] = patch[k]; rule[k] = patch[k]; }
+        saveStreamAlerts(n, opts);
+      };
+
+      var visSel = h('select', { onchange: function () { updateRule({ visualMediaId: visSel.value }); } },
+        h('option', { value: '', text: T('Без видео / картинки') }),
+        visuals.map(function (m) { return h('option', { value: m.id, text: m.name, selected: rule.visualMediaId === m.id }); }));
+
+      var sndModeSel = h('select', { onchange: function () { updateRule({ soundMode: sndModeSel.value }, { rerender: true }); } },
+        h('option', { value: 'jingle', text: T('Встроенный джингл'), selected: rule.soundMode === 'jingle' }),
+        h('option', { value: 'media', text: T('Свой звук из Медиатеки'), selected: rule.soundMode === 'media' }),
+        h('option', { value: 'none', text: T('Без звука'), selected: rule.soundMode === 'none' }));
+
+      var audSel = h('select', { onchange: function () { updateRule({ audioMediaId: audSel.value }); } },
+        h('option', { value: '', text: T('— выберите звук —') }),
+        audios.map(function (m) { return h('option', { value: m.id, text: m.name, selected: rule.audioMediaId === m.id }); }));
+
+      var durIn = h('input', { type: 'number', min: '0', max: '30', value: String(rule.durationSec), onchange: function () { updateRule({ durationSec: Number(durIn.value) || 0 }); } });
+      var volEvIn = h('input', { type: 'number', min: '0', max: '100', value: String(rule.volume), onchange: function () { updateRule({ volume: Number(volEvIn.value) || 0 }); } });
+
+      var minField = null;
+      if (def.minKind) {
+        var minIn = h('input', { type: 'number', min: '1', max: '1000000', value: String(rule.minAmount || 1), onchange: function () { updateRule({ minAmount: Math.max(1, Number(minIn.value) || 1) }); } });
+        minField = h('div', { class: 'field' },
+          h('label', { text: def.minKind === 'raid' ? T('От зрителей') : T('От битсов') }),
+          minIn);
+      }
+
+      var scrIn = h('input', { type: 'text', value: rule.screenTemplate || '', oninput: function () { updateRule({ screenTemplate: scrIn.value }, { debounce: true, silent: true }); } });
+      var chatIn = h('input', { type: 'text', value: rule.chatTemplate || '', oninput: function () { updateRule({ chatTemplate: chatIn.value }, { debounce: true, silent: true }); } });
+
+      var annColorSel = h('select', { onchange: function () { updateRule({ announceColor: annColorSel.value }); } },
+        [['purple', T('Фиолетовый')], ['blue', T('Синий')], ['green', T('Зелёный')], ['orange', T('Оранжевый')], ['primary', T('Основной')]].map(function (c) {
+          return h('option', { value: c[0], text: c[1], selected: (rule.announceColor || 'purple') === c[0] });
+        }));
+
+      var cardEl = h('div', { class: 'card sa-card' + (rule.enabled ? '' : ' is-off') },
+        h('div', { class: 'sa-head' },
+          h('div', { class: 'sa-title' },
+            h('span', { class: 'sa-dot', style: 'background:' + def.color + ';box-shadow:0 0 8px ' + def.color }),
+            h('span', { text: def.name })),
+          toggle(!!rule.enabled, function (v) { updateRule({ enabled: v }, { rerender: true }); }, def.name)),
+        h('div', { class: 'sa-two' },
+          h('div', { class: 'field' }, h('label', { text: T('Видео / картинка') }), visSel),
+          h('div', { class: 'field' }, h('label', { text: T('Звук') }), sndModeSel)),
+        rule.soundMode === 'media'
+          ? h('div', { class: 'field' }, h('label', { text: T('Аудиофайл из Медиатеки') }), audSel)
+          : null,
+        h('div', { class: minField ? 'sa-three' : 'sa-two' },
+          h('div', { class: 'field' }, h('label', { text: T('Длительность, с (0 = авто)') }), durIn),
+          h('div', { class: 'field' }, h('label', { text: T('Громкость, %') }), volEvIn),
+          minField),
+        h('div', { class: 'field' },
+          h('label', { text: T('Подпись на экране') }),
+          scrIn,
+          h('span', { class: 'hint', text: T('Подстановки: {0}', [def.vars]) })),
+        h('div', { class: 'sa-subbox' },
+          opt(T('Писать в чат Twitch'), '',
+            toggle(!!rule.chatEnabled, function (v) { updateRule({ chatEnabled: v }, { rerender: true }); }, T('Писать в чат Twitch'))),
+          rule.chatEnabled ? h('div', { class: 'field' }, h('label', { text: T('Сообщение в чат') }), chatIn) : null,
+          rule.chatEnabled ? h('div', { class: 'sa-two' },
+            opt(T('Цветная полоска (/announce)'), '',
+              toggle(!!rule.chatAnnounce, function (v) { updateRule({ chatAnnounce: v }, { rerender: true }); }, T('Цветная полоска (/announce)'))),
+            rule.chatAnnounce ? h('div', { class: 'field' }, h('label', { text: T('Цвет полоски') }), annColorSel) : null) : null),
+        def.hasTts
+          ? opt(T('Озвучивать текст сообщения зрителя'), T('Работает через встроенную озвучку с фильтром запрещённых слов.'),
+              toggle(!!rule.ttsEnabled, function (v) { updateRule({ ttsEnabled: v }); }, T('Озвучивать текст сообщения зрителя')))
+          : null,
+        h('div', { class: 'sa-acts' },
+          btn('play', T('Проверить на экране'), { class: 'small primary', onclick: function () {
+            act(post('/api/stream-alerts/test', { kind: def.id, sendChat: false }), T('Проверка отправлена на экран'));
+          } }),
+          rule.chatEnabled ? btn('chat', T('На экране + в чат'), { class: 'small', onclick: function () {
+            act(post('/api/stream-alerts/test', { kind: def.id, sendChat: true }), T('Проверка отправлена на экран и в чат'));
+          } }) : null));
+      grid.appendChild(cardEl);
+    });
+    root.appendChild(grid);
+  }
+
+
   function renderVoice() {
-    var root = clear($('page-voice'));
+    var root = clear(page === 'alerts' && TABS.alerts === 'voice' && $('alerts-sub') ? $('alerts-sub') : $('page-voice'));
     var on = toggle(!!S.settings.ttsEnabled, function (v) { saveSetting('ttsEnabled', v).then(renderVoice); }, T('Озвучка включена'));
     root.appendChild(pageHead(T('Озвучка'), T('Награда с галочкой «Озвучить текст зрителя» читает вслух то, что зритель написал при получении награды. Голоса встроены в Windows, интернет не нужен.'),
       [h('label', { class: 'check', style: 'margin:0' }, h('span', { class: S.settings.ttsEnabled ? '' : 'muted', text: S.settings.ttsEnabled ? T('Озвучка включена') : T('Озвучка выключена') }), on)]));
@@ -2585,7 +3327,7 @@
     root.appendChild(h('div', { class: 'grid cols-2' },
       h('div', { class: 'card' }, h('h2', { text: T('Проверка перед озвучкой') }),
         settingField(T('Проверять текст перед озвучкой'), 'ttsReview', { type: 'select', options: [['off', T('Нет — озвучивать сразу')], ['new', T('Только у новых зрителей (их текст ещё ни разу не озвучивался)')], ['all', T('Всегда')]],
-          hint: T('Текст появится в доке OBS и на Пульте с кнопками «Озвучить», «Без озвучки» и «Отклонить» (оповещения не будет, баллы вернутся зрителю). Пока вы решаете, остальные оповещения играют как обычно.') })),
+          hint: T('Текст появится в доке OBS и на «Эфире» с кнопками «Озвучить», «Без озвучки» и «Отклонить» (оповещения не будет, баллы вернутся зрителю). Пока вы решаете, остальные оповещения играют как обычно.') })),
       h('div', { class: 'card' }, h('h2', { text: T('Награда для озвучки') }),
         h('p', { class: 'small muted', text: T('Награда «🗣 Скажи голосом» — с вводом текста и перезарядкой 30 секунд. Появится в разделе «Награды» уже включённой.') }),
         btn('plus', T('Создать награду для озвучки в Twitch…'), { class: 'primary', onclick: function () {
@@ -2667,7 +3409,7 @@
           }).then(function () { b.disabled = false; }, function () { b.disabled = false; });
         } }),
         h('button', { text: T('Восстановить из копии…'), onclick: function () { fileInp.click(); } }),
-        h('button', { text: T('Папка копий'), onclick: function () { act(post('/api/open-folder', { which: 'botbackups' })); } })),
+        h('button', { text: T('Папка резервных копий бота'), onclick: function () { act(post('/api/open-folder', { which: 'botbackups' })); } })),
       fileInp, listBox);
   }
 
@@ -2682,11 +3424,6 @@
 
   function fileUrl(p) { return p ? 'file:///' + encodeURI(p.replace(/\\/g, '/')) : ''; }
 
-  function loadStats() {
-    return api('GET', '/api/stats').then(function (r) { ST = r; if (page === 'stream') renderStatsStatus(); if (page === 'obs') renderObsStates(); }, function () { /* нет связи — баннер покажет */ });
-  }
-
-  /** Состояние подключений (обновляется раз в 4 с, пока страница открыта). */
   function obsStateView() {
     var o = ST.stats.obs;
     if (ST.setup.streamApp === 'streamlabs') {
@@ -2727,6 +3464,10 @@
       sl.tokenSet ? h('button', { class: 'small', style: 'margin-top:4px', text: T('Подключаться автоматически'), onclick: function () { saveSetting('streamlabsWsToken', '').then(function () { loadStats().then(renderObs); }); } }) : null);
   }
 
+  function loadStats() {
+    return api('GET', '/api/stats').then(function (r) { ST = r; if (page === 'stream') renderStatsStatus(); if (page === 'obs') renderObsStates(); }, function () { /* нет связи — баннер покажет */ });
+  }
+
   function renderStatsStatus() {
     var box = $('stats-status');
     if (!box || !ST) return;
@@ -2737,12 +3478,12 @@
       : miss.length ? { cls: 'warn', text: T('Не все права'), detail: T('Нет прав: {0}. Нажмите «Войти заново» — Twitch спросит разрешение на статистику.', [miss.join(', ')]) }
         : { cls: 'ok', text: T('Подключено'), detail: T('Зрители, чат, фолловеры, подписчики') };
     box.appendChild(h('div', { class: 'grid cols-2' },
-      statCard(ST.setup.streamApp === 'streamlabs' ? 'Streamlabs Desktop' : 'OBS WebSocket', obsStateView()),
+      statCard('OBS WebSocket', obsStateView()),
       statCard('Twitch', tw, a.status === 'ok' && miss.length ? [h('button', { class: 'small primary', text: T('Войти заново'), onclick: function () { act(post('/api/auth/login')).then(function () { goTo('settings', 'twitch'); }); } })] : null)));
   }
 
   // История стримов (итоги каждого эфира, 1.6.0).
-  function fmtLen(ms) {
+  function fmtLenClock(ms) {
     if (!ms || ms < 0) return '—';
     var m = Math.round(ms / 60000);
     return Math.floor(m / 60) + ':' + (m % 60 < 10 ? '0' : '') + (m % 60);
@@ -2772,14 +3513,54 @@
       h('p', { class: 'small muted', text: T('За последние {0} дн. (столько хранится история): всего получено наград — {1}.', [r.retentionDays, t.total]) }),
       h('div', { class: 'grid cols-2' },
         list(T('Чаще всего брали'), t.rewards, function (k) { return '«' + k + '»'; }),
-        list(T('Больше всех потратили баллов'), t.users, function (k) { return k; }))));
+        list(T('Больше всех потратили баллов канала'), t.users, function (k) { return k; }))));
   }
+
+  var historyMetric = 'viewers';
 
   function renderHistory(box) {
     api('GET', '/api/stats/history').then(function (r) {
       clear(box);
-      renderTop(box, r);
       var list = r.summaries || [];
+      if (window.TABCharts && list.length) {
+        var last = list[0];
+        var sumFollows = list.reduce(function (a, b) { return a + (b.followers || 0); }, 0);
+        var sumRew = list.reduce(function (a, b) { return a + (b.redemptions || 0); }, 0);
+        box.appendChild(h('div', { class: 'kpi-4' },
+          h('div', { class: 'kpi-card' }, h('div', { class: 'lbl', text: T('Зрители в среднем') }), h('div', { class: 'big cy', text: last.avgViewers === null || last.avgViewers === undefined ? '—' : String(last.avgViewers) })),
+          h('div', { class: 'kpi-card' }, h('div', { class: 'lbl', text: T('Пик') }), h('div', { class: 'big', text: String(last.peakViewers || 0) })),
+          h('div', { class: 'kpi-card' }, h('div', { class: 'lbl', text: T('Фолловеры') }), h('div', { class: 'big', text: String(sumFollows) })),
+          h('div', { class: 'kpi-card' }, h('div', { class: 'lbl', text: T('Награды') }), h('div', { class: 'big gold', text: String(sumRew) }))));
+
+        var tip = h('div', { class: 'chart-tip', hidden: true });
+        var chartWrap = h('div', { class: 'chart-box' });
+        var drawChart = function () {
+          clear(chartWrap);
+          chartWrap.appendChild(window.TABCharts.buildHistoryAreaChart(list, historyMetric, tip));
+          chartWrap.appendChild(tip);
+        };
+        drawChart();
+        box.appendChild(h('div', { class: 'card hero', style: 'margin-bottom:14px' },
+          h('div', { class: 'card-head' },
+            h('h2', { text: T('Динамика последних стримов') }),
+            h('div', { class: 'chips', style: 'margin:0' }, [['viewers', T('Зрители')], ['chat', T('Чат и новички')], ['growth', T('Фолловеры и сабы')], ['rewards', T('Награды')]].map(function (m) {
+              return h('button', { class: 'chip' + (historyMetric === m[0] ? ' active' : ''), text: m[1], onclick: function () {
+                historyMetric = m[0];
+                renderHistory(box);
+              } });
+            }))),
+          chartWrap));
+
+        box.appendChild(h('div', { class: 'charts-split' },
+          h('div', { class: 'card' },
+            h('h2', { text: T('Чаще всего брали') }),
+            window.TABCharts.buildTopBars(r.top && r.top.rewards ? r.top.rewards : [], function (k) { return '«' + k + '»'; }, false)),
+          h('div', { class: 'card' },
+            h('h2', { text: T('Ритм стримов (12 недель)') }),
+            window.TABCharts.buildStreamHeatmap(list))));
+      } else {
+        renderTop(box, r);
+      }
       if (!list.length) { box.appendChild(h('div', { class: 'empty', text: T('Пока пусто: итоги появятся после первого стрима, во время которого был открыт док (или эта страница).') })); return; }
       var tb = h('tbody');
       list.forEach(function (s, i) {
@@ -2796,7 +3577,7 @@
           namesRow(T('Впервые в чате'), s.newChatterNames, s.newChatters),
           namesRow(T('Рейды'), s.raids.map(function (x) { return x.name + ' (' + x.viewers + ')'; }), s.raids.length),
           namesRow(T('Чаще всего брали'), (s.topRewards || []).map(function (x) { return '«' + x[0] + '» ×' + x[1]; }), (s.topRewards || []).length),
-          namesRow(T('Больше всех потратили баллов'), (s.topUsers || []).map(function (x) { return x[0] + ' ×' + x[1]; }), (s.topUsers || []).length),
+          namesRow(T('Больше всех потратили баллов канала'), (s.topUsers || []).map(function (x) { return x[0] + ' ×' + x[1]; }), (s.topUsers || []).length),
           namesRow(T('Метки в записи'), (s.markers || []).map(function (sec) { return hms(sec); }), (s.markers || []).length),
           h('button', { class: 'small danger', text: T('Удалить запись'), onclick: function () {
             if (!confirm(T('Удалить итоги стрима от {0}?', [fmtDateTime(s.startedAt)]))) return;
@@ -2804,7 +3585,7 @@
           } })));
         var row = h('tr', { class: 'hist-row', title: T('Нажмите, чтобы увидеть имена') },
           h('td', { class: 'num', title: fmtDateTime(s.startedAt), text: new Date(s.startedAt).toLocaleDateString(I18N.locale(), { day: '2-digit', month: '2-digit', year: '2-digit' }) }),
-          h('td', { class: 'num', text: fmtLen(s.endedAt - s.startedAt) }),
+          h('td', { class: 'num', text: fmtLenClock(s.endedAt - s.startedAt) }),
           cell(s.avgViewers, prev && prev.avgViewers),
           cell(s.peakViewers, prev && prev.peakViewers),
           cell(s.followers, prev && prev.followers),
@@ -2813,6 +3594,7 @@
           cell(s.newChatters, prev && prev.newChatters),
           cell(s.redemptions, prev && prev.redemptions));
         row.addEventListener('click', function () { details.hidden = !details.hidden; });
+        kbdClick(row);
         tb.appendChild(row);
         tb.appendChild(details);
       });
@@ -2826,31 +3608,325 @@
     }, function () { /* нет связи */ });
   }
 
+  // ---------------- Центр данных канала Twitch (2.43.0) ----------------
+  var tcState = { loading: false, tab: 'subs', subFilter: 'all', evFilter: 'all', q: '', sendChat: false };
+
+  function loadTwitchChannel(force, silent) {
+    if (tcState.loading) return;
+    tcState.loading = true;
+    api('GET', '/api/twitch/channel' + (force ? '?refresh=1' : '')).then(function (d) {
+      tcState.loading = false;
+      S.twitchChannel = d;
+      if (page === 'stream' && TABS.stream === 'channel') {
+        var ae = document.activeElement;
+        if (silent && ae && $('page-stream').contains(ae) && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)) return;
+        renderStream();
+      }
+    }, function (e) {
+      tcState.loading = false;
+      if (!silent) toast(e.message, 'bad');
+    });
+  }
+
+  function fmtDateTimeFull(v) {
+    if (!v) return '—';
+    var d = new Date(v);
+    if (isNaN(d.getTime())) return '—';
+    return d.toLocaleString(I18N.locale(), { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  }
+
+  function renderTwitchChannelTab(root) {
+    if (!S.twitchChannel) {
+      root.appendChild(h('div', { class: 'card' }, h('p', { class: 'muted', text: T('Загрузка данных канала Twitch…') })));
+      loadTwitchChannel(false, false);
+      return;
+    }
+    var d = S.twitchChannel;
+    if (!d.loggedIn) {
+      root.appendChild(h('div', { class: 'card' },
+        h('h2', { text: T('Вход в Twitch не выполнен') }),
+        h('p', { class: 'small muted', text: T('Войдите в Twitch, чтобы видеть список подписчиков, фолловеров с датами и общую историю событий канала.') }),
+        btn('plug', T('Открыть настройки Twitch'), { class: 'primary small', onclick: function () { goTo('settings', 'twitch'); } })));
+      return;
+    }
+
+    var subs = d.subs || { available: false, total: 0, points: 0, tiers: { t1: 0, t2: 0, t3: 0, gifts: 0 }, items: [] };
+    var foll = d.followers || { available: false, total: 0, items: [] };
+    var evs = d.events || [];
+    var ch = d.channel || { login: d.login, name: d.login, gameName: '', title: '' };
+
+    root.appendChild(h('div', { class: 'tc-bar' },
+      h('span', { class: 'small muted', text: T('Обновлено: {0}', [fmtDateTimeFull(d.fetchedAt)]) }),
+      btn('refresh', tcState.loading ? T('Обновление…') : T('Обновить из Twitch'), {
+        class: 'small', disabled: tcState.loading,
+        onclick: function () { loadTwitchChannel(true, false); }
+      })));
+
+    if ((d.missingScopes && d.missingScopes.length) || (d.errors && d.errors.length)) {
+      root.appendChild(h('div', { class: 'card', style: 'margin-bottom:12px;border-color:rgba(255,181,71,.45)' },
+        h('div', { class: 'row', style: 'justify-content:space-between;flex-wrap:wrap;gap:10px' },
+          h('div', { class: 'small' },
+            d.missingScopes && d.missingScopes.length
+              ? h('div', { text: T('Не хватает прав Twitch для части списков — нажмите «Войти заново» в «Настройки → Twitch».') })
+              : null,
+            d.errors && d.errors.length
+              ? h('div', { class: 'muted', text: d.errors.join(' · ') })
+              : null),
+          d.missingScopes && d.missingScopes.length
+            ? btn('plug', T('Войти заново'), { class: 'small primary', onclick: function () { goTo('settings', 'twitch'); } })
+            : null)));
+    }
+
+    // Верхний блок: карточка канала + 3 KPI
+    var chName = ch.name || d.login || 'Twitch';
+    var chCard = h('div', { class: 'card' },
+      h('div', { class: 'tc-ch-head' },
+        h('div', { class: 'row', style: 'gap:10px;min-width:0' },
+          h('div', { class: 'tc-avatar', text: chName.slice(0, 1).toUpperCase() }),
+          h('div', { style: 'min-width:0' },
+            h('div', { style: 'font-weight:700;font-size:15px', text: chName }),
+            h('div', { class: 'small muted', text: 'twitch.tv/' + (ch.login || d.login) }))),
+        d.live
+          ? h('span', { class: 'badge live', text: T('В эфире · {0}', [d.viewers || 0]) })
+          : h('span', { class: 'badge', text: T('Офлайн') })),
+      h('div', { class: 'tc-ch-meta' },
+        h('div', { class: 'tc-ch-row' }, h('span', { class: 'muted', text: T('Игра / категория') }), h('b', { class: 'cy', text: ch.gameName || '—' })),
+        h('div', { class: 'tc-ch-row' }, h('span', { class: 'muted', text: T('Название') }), h('b', { text: ch.title || '—' }))));
+
+    var tierParts = [];
+    if (subs.tiers) {
+      tierParts.push('T1: ' + (subs.tiers.t1 || 0));
+      if (subs.tiers.t2) tierParts.push('T2: ' + subs.tiers.t2);
+      if (subs.tiers.t3) tierParts.push('T3: ' + subs.tiers.t3);
+      if (subs.tiers.gifts) tierParts.push(T('Подарки: {0}', [subs.tiers.gifts]));
+    }
+    var lastFollText = foll.items && foll.items.length
+      ? T('Последний: {0}', [fmtDateTimeFull(foll.items[0].followedAt)])
+      : T('Нет данных о датах');
+
+    var kpis = h('div', { class: 'tc-kpis' },
+      h('div', { class: 'card tc-kpi' },
+        h('div', { class: 'tc-kpi-lbl', text: T('Подписчики') }),
+        h('div', { class: 'tc-kpi-val gold', text: subs.available ? String(subs.total) : '—' }),
+        h('div', { class: 'small muted', text: subs.available ? (tierParts.join(' · ') || T('Без зрителей-подписчиков')) : T('Нет права на подписчиков') })),
+      h('div', { class: 'card tc-kpi' },
+        h('div', { class: 'tc-kpi-lbl', text: T('Баллы подписок') }),
+        h('div', { class: 'tc-kpi-val pur', text: subs.available ? String(subs.points) : '—' }),
+        h('div', { class: 'small muted', text: T('Для слотов смайликов Twitch') })),
+      h('div', { class: 'card tc-kpi' },
+        h('div', { class: 'tc-kpi-lbl', text: T('Фолловеры') }),
+        h('div', { class: 'tc-kpi-val mag', text: String(foll.total || 0) }),
+        h('div', { class: 'small muted', text: lastFollText })));
+
+    root.appendChild(h('div', { class: 'tc-top' }, chCard, kpis));
+    if (window.TABCharts && subs.available && subs.items && subs.items.length) {
+      var donut = window.TABCharts.buildSubsDonut(subs.items);
+      if (donut) root.appendChild(h('div', { class: 'card', style: 'margin-bottom:14px' }, h('h2', { text: T('Разбивка подписчиков') }), donut));
+    }
+
+    // Основная карточка со списками
+    var card = h('div', { class: 'card' });
+    var subTabs = [
+      ['subs', T('Подписчики'), subs.available ? subs.items.length : 0],
+      ['followers', T('Фолловеры'), foll.total || foll.items.length],
+      ['events', T('История событий'), evs.length],
+    ];
+    var listBox = h('div', { class: 'tc-list' });
+    var chipsBox = h('div', { class: 'tc-chips' });
+
+    var renderListOnly = function () {
+      clear(chipsBox);
+      clear(listBox);
+      var q = tcState.q.trim().toLowerCase();
+
+      if (tcState.tab === 'subs') {
+        var sfList = [
+          ['all', T('Все')], ['paid', T('Свои')], ['gift', T('Подарочные')],
+          ['1000', T('Уровень 1')], ['2000', T('Уровень 2')], ['3000', T('Уровень 3')],
+        ];
+        sfList.forEach(function (p) {
+          chipsBox.appendChild(h('button', {
+            class: 'chip' + (tcState.subFilter === p[0] ? ' active' : ''),
+            text: p[1],
+            onclick: function () { tcState.subFilter = p[0]; renderListOnly(); }
+          }));
+        });
+        chipsBox.hidden = false;
+
+        if (!subs.available) {
+          listBox.appendChild(h('div', { class: 'tc-item muted', text: T('Нет права читать список подписчиков Twitch.') }));
+          return;
+        }
+        var rows = (subs.items || []).filter(function (s) {
+          if (q && s.userName.toLowerCase().indexOf(q) < 0 && s.gifterName.toLowerCase().indexOf(q) < 0) return false;
+          if (tcState.subFilter === 'paid' && s.isGift) return false;
+          if (tcState.subFilter === 'gift' && !s.isGift) return false;
+          if ((tcState.subFilter === '1000' || tcState.subFilter === '2000' || tcState.subFilter === '3000') && s.tier !== tcState.subFilter) return false;
+          return true;
+        });
+        // Владельца канала опускаем в конец, чтобы зрители были сверху.
+        rows.sort(function (a, b) { return (a.isSelf ? 1 : 0) - (b.isSelf ? 1 : 0); });
+        if (!rows.length) {
+          listBox.appendChild(h('div', { class: 'tc-item muted', text: T('Подписчиков по этому фильтру нет') }));
+          return;
+        }
+        rows.forEach(function (s) {
+          var tCls = s.tier === '3000' ? 't3' : s.tier === '2000' ? 't2' : 't1';
+          var tLbl = s.tier === '3000' ? T('Уровень 3') : s.tier === '2000' ? T('Уровень 2') : T('Уровень 1');
+          var replayPayload = s.isGift && s.gifterName
+            ? { kind: 'gift', userName: s.userName, gifterName: s.gifterName, tier: s.tier, count: 1 }
+            : { kind: 'sub', userName: s.userName, tier: s.tier };
+          listBox.appendChild(h('div', { class: 'tc-item' },
+            h('div', { class: 'tc-item-main' },
+              h('div', { class: 'tc-item-line' },
+                h('b', { text: s.userName }),
+                h('span', { class: 'tc-tag ' + tCls, text: tLbl }),
+                s.isSelf ? h('span', { class: 'tc-tag', text: T('Вы (владелец)') }) : null,
+                s.isGift ? h('span', { class: 'tc-tag gift', text: s.gifterName ? T('Подарил: {0}', [s.gifterName]) : T('Подарочная') }) : null)),
+            h('div', { class: 'tc-item-right' },
+              h('span', { class: 'small muted', text: s.isGift ? T('Подарочная') : T('Личная подписка') }),
+              !s.isSelf ? btn('play', T('Повторить'), {
+                class: 'small',
+                onclick: function () {
+                  var p = Object.assign({}, replayPayload, { sendChat: tcState.sendChat });
+                  act(post('/api/twitch/channel/replay', p), tcState.sendChat ? T('Оповещение отправлено на экран и в чат') : T('Оповещение отправлено на экран'));
+                }
+              }) : null)));
+        });
+      } else if (tcState.tab === 'followers') {
+        chipsBox.hidden = true;
+        if (!foll.available) {
+          listBox.appendChild(h('div', { class: 'tc-item muted', text: T('Нет права читать список фолловеров Twitch.') }));
+          return;
+        }
+        var frows = (foll.items || []).filter(function (f) { return !q || f.userName.toLowerCase().indexOf(q) >= 0; });
+        if (!frows.length) {
+          listBox.appendChild(h('div', { class: 'tc-item muted', text: T('Фолловеров по запросу не найдено') }));
+          return;
+        }
+        frows.forEach(function (f, i) {
+          listBox.appendChild(h('div', { class: 'tc-item' },
+            h('div', { class: 'tc-item-line' },
+              h('span', { class: 'mono small muted', text: '#' + (i + 1) }),
+              h('b', { text: f.userName })),
+            h('div', { class: 'tc-item-right' },
+              h('span', { class: 'mono small muted', text: fmtDateTimeFull(f.followedAt) }),
+              btn('play', T('Повторить'), {
+                class: 'small',
+                onclick: function () {
+                  act(post('/api/twitch/channel/replay', { kind: 'follow', userName: f.userName, sendChat: tcState.sendChat }),
+                    tcState.sendChat ? T('Оповещение отправлено на экран и в чат') : T('Оповещение отправлено на экран'));
+                }
+              }))));
+        });
+      } else {
+        var efList = [
+          ['all', T('Все события')], ['follow', T('Фолловеры')], ['sub', T('Подписки')],
+          ['gift', T('Подарки')], ['raid', T('Рейды')], ['cheer', T('Битсы')],
+        ];
+        efList.forEach(function (p) {
+          chipsBox.appendChild(h('button', {
+            class: 'chip' + (tcState.evFilter === p[0] ? ' active' : ''),
+            text: p[1],
+            onclick: function () { tcState.evFilter = p[0]; renderListOnly(); }
+          }));
+        });
+        chipsBox.hidden = false;
+
+        var erows = evs.filter(function (e) {
+          var uname = (e.user_name || '').toLowerCase();
+          var umsg = (e.message || '').toLowerCase();
+          if (q && uname.indexOf(q) < 0 && umsg.indexOf(q) < 0) return false;
+          if (tcState.evFilter === 'sub') return e.kind === 'sub' || e.kind === 'resub';
+          if (tcState.evFilter !== 'all' && e.kind !== tcState.evFilter) return false;
+          return true;
+        });
+        if (!erows.length) {
+          listBox.appendChild(h('div', { class: 'tc-item muted', text: T('Сохранённых событий пока нет — новые фолловеры, подписки, подарки, рейды и битсы будут записываться сюда автоматически.') }));
+          return;
+        }
+        var kindMeta = {
+          follow: { label: T('Фолловер'), color: '#FF3DD0' },
+          sub: { label: T('Подписка'), color: '#FFC83D' },
+          resub: { label: T('Продление'), color: '#FFC83D' },
+          gift: { label: T('Подарки'), color: '#B791FF' },
+          raid: { label: T('Рейд'), color: '#2EE6D6' },
+          cheer: { label: T('Битсы'), color: '#5CC8FF' },
+        };
+        erows.forEach(function (e) {
+          var km = kindMeta[e.kind] || { label: e.kind, color: '#9A6BFF' };
+          var uDisplay = e.is_anonymous ? T('Аноним') : (e.user_name || e.user_login || T('Аноним'));
+          var detail = '';
+          if (e.kind === 'sub') detail = e.tier === 'prime' ? 'Prime' : (e.tier === '3000' ? T('Уровень 3') : e.tier === '2000' ? T('Уровень 2') : T('Уровень 1'));
+          else if (e.kind === 'resub') detail = T('{0} мес.', [e.amount || 1]);
+          else if (e.kind === 'gift') detail = T('подарил(а) ×{0}', [e.amount || 1]);
+          else if (e.kind === 'raid') detail = T('{0} зр.', [e.amount || 0]);
+          else if (e.kind === 'cheer') detail = T('{0} битсов', [e.amount || 0]);
+
+          listBox.appendChild(h('div', { class: 'tc-item' },
+            h('div', { class: 'tc-item-main' },
+              h('div', { class: 'tc-item-line' },
+                h('span', { class: 'tc-tag', style: 'color:' + km.color + ';border-color:' + km.color + '66;background:' + km.color + '20', text: km.label }),
+                h('b', { text: uDisplay }),
+                detail ? h('span', { class: 'small muted', text: detail }) : null),
+              e.message ? h('div', { class: 'tc-item-msg', text: '«' + e.message + '»' }) : null),
+            h('div', { class: 'tc-item-right' },
+              h('span', { class: 'mono small muted', text: fmtDateTimeFull(e.ts) }),
+              btn('refresh', T('Повторить'), {
+                class: 'small',
+                onclick: function () {
+                  act(post('/api/twitch/channel/replay', { id: e.id, sendChat: tcState.sendChat }),
+                    tcState.sendChat ? T('Оповещение отправлено на экран и в чат') : T('Оповещение отправлено на экран'));
+                }
+              }))));
+        });
+      }
+    };
+
+    var searchIn = h('input', {
+      type: 'search', class: 'tc-search', value: tcState.q, placeholder: T('Поиск по нику…'),
+      oninput: function () { tcState.q = searchIn.value; renderListOnly(); }
+    });
+    var chatReplayCtl = h('label', { class: 'row small muted', style: 'gap:8px;cursor:pointer' },
+      h('span', { text: T('При повторе писать и в чат') }),
+      toggle(tcState.sendChat, function (v) { tcState.sendChat = v; }, T('При повторе писать и в чат')));
+
+    card.appendChild(h('div', { class: 'tc-toolbar' },
+      pageTabs(subTabs, tcState.tab, function (nt) { tcState.tab = nt; renderStream(); }),
+      h('div', { class: 'row', style: 'gap:12px;flex-wrap:wrap' }, chatReplayCtl, searchIn)));
+    card.appendChild(chipsBox);
+    card.appendChild(listBox);
+    root.appendChild(card);
+    renderListOnly();
+  }
+
   function renderStream() {
     var root = clear($('page-stream'));
-    root.appendChild(pageHead(T('Стрим'), T('Статистика эфира, история стримов, счётчики и итоги в Telegram. Бот считает, пока открыт док в OBS или эта страница.')));
-    root.appendChild(pageTabs([['now', T('Сейчас')], ['history', T('История')], ['counters', T('Счётчики')], ['telegram', 'Telegram']], TABS.stream,
-      function (t) { TABS.stream = t; renderStream(); }));
-    if (!ST) { root.appendChild(h('p', { class: 'muted', text: T('Загрузка…') })); loadStats().then(function () { if (page === 'stream') renderStream(); }); return; }
+    root.appendChild(pageHead(T('Стрим'), T('Студия (OBS Studio / Streamlabs Desktop), графики и история эфиров, канал Twitch и счётчики.')));
+    if ((TABS.stream === 'counters' && !moduleOn('counters')) || TABS.stream === 'telegram') TABS.stream = 'now';
+    var stTabs = [['now', T('Студия')], ['channel', T('Канал Twitch')], ['history', T('История')]];
+    if (moduleOn('counters')) stTabs.push(['counters', T('Счётчики')]);
+    if (!stTabs.some(function (x) { return x[0] === TABS.stream; })) TABS.stream = 'now';
+    root.appendChild(pageTabs(stTabs, TABS.stream, function (t) { TABS.stream = t; renderStream(); }));
     var t = TABS.stream;
+    if (t !== 'now' && window.TABStudio && window.TABStudio.isMounted()) window.TABStudio.unmount();
+    if (t === 'channel') { renderTwitchChannelTab(root); return; }
     if (t === 'now') {
-      root.appendChild(h('div', { class: 'grid g-dock' },
-        h('div', { class: 'stack' },
-          h('div', { id: 'stats-status' }),
-          h('div', { class: 'card' }, h('h2', { text: T('Откуда берутся цифры') }),
-            h('ul', { class: 'small muted', style: 'margin:0' },
-              h('li', { text: T('Время эфира, битрейт, разрешение, потери кадров, CPU — из OBS, обновляются каждые 2 секунды.') }),
-              h('li', { text: T('Зрители — счётчик Twitch: сам Twitch обновляет его с задержкой 1–2 минуты, быстрее его не получить никому.') }),
-              h('li', { text: T('«В чате» — кто сейчас на стриме и вошёл в Twitch, даже если молчит (без ботов и вас). Это число обычно появляется раньше счётчика зрителей; новые люди подсвечиваются в доке.') }),
-              h('li', { text: T('Фолловеры, подписки, подарки и рейды приходят от Twitch мгновенно и сразу видны в ленте событий.') }),
-              h('li', { text: T('Микрофон: если во время эфира все микрофоны выключены (или на нуле) либо их не слышно 2 минуты — в доке появится тревога. Лишние микрофоны (например, звук карты захвата) можно убрать значком ⚙.') }),
-              h('li', { text: T('«Впервые» и «×N» у зрителей в чате — бот запоминает, кто сколько стримов заходил (хранится только у вас на компьютере).') })))),
-        h('div', { class: 'stack' },
-          h('h3', { style: 'margin:0', text: T('Предпросмотр док-панели') }),
-          h('iframe', { class: 'stats-dock-frame', src: '/stats/dock?embed=1', title: T('Предпросмотр док-панели') }),
-          h('div', { class: 'small' }, goLink(T('Как добавить док в OBS →'), 'obs')))));
-      renderStatsStatus();
-    } else if (t === 'history') {
+      var studioBox = h('div', { id: 'obs-studio-root' });
+      root.appendChild(studioBox);
+      if (window.TABStudio) {
+        window.TABStudio.mount(studioBox, {
+          h: h, api: api, post: post, act: act, toggle: toggle, saveSetting: saveSetting, toast: toast,
+          getSettings: function () { return S.settings; },
+          getQueue: function () { return S.queue; },
+          getRedemptions: function () { return S.redemptions; },
+          moduleOn: moduleOn, markMoment: markMoment, goTo: goTo, fmtTime: fmtTime,
+        });
+      }
+      return;
+    }
+    if (!ST) { root.appendChild(h('p', { class: 'muted', text: T('Загрузка…') })); loadStats().then(function () { if (page === 'stream') renderStream(); }); return; }
+    if (t === 'history') {
       var hist = h('div');
       root.appendChild(h('div', { class: 'card' }, h('h2', { text: T('История стримов') }),
         h('p', { class: 'small muted', text: T('Итоги каждого эфира: зрители, новые фолловеры и подписки, сколько людей было в чате и сколько из них впервые. Бот считает, пока открыт док или эта страница.') }),
@@ -2859,8 +3935,6 @@
     } else if (t === 'counters') {
       root.appendChild(h('div', { class: 'card', id: 'counters-card' }));
       renderCountersCard();
-    } else {
-      root.appendChild(telegramCard());
     }
     startStatsPolling();
   }
@@ -2869,6 +3943,7 @@
     clearInterval(statsTimer);
     statsTimer = setInterval(function () { if (page !== 'stream' && page !== 'obs') { clearInterval(statsTimer); return; } loadStats(); }, 4000);
   }
+
 
   // ---------------- Общий чат (2.1.0) ----------------
   function chatTwitchView(c) {
@@ -2897,12 +3972,22 @@
   }
 
   function renderChat() {
+        if (TABS.chat === 'rules') TABS.chat = 'platforms';
     var root = clear($('page-chat'));
-    root.appendChild(pageHead(T('Чат'), T('Сообщения с подключённых площадок собраны в одной ленте. Из неё можно писать в Twitch и YouTube.')));
-    root.appendChild(pageTabs([['chat', T('Лента')], ['platforms', T('Площадки')], ['rules', T('Правила площадок')]], TABS.chat,
-      function (t) { TABS.chat = t; renderChat(); }));
-    if (!S.chat) { root.appendChild(h('p', { class: 'muted', text: T('Загрузка…') })); return; }
+    var mc = moduleOn('multichat');
+    root.appendChild(pageHead(T('Чат'), mc ? T('Сообщения с подключённых площадок собраны в одной ленте. Здесь же — свои команды, таймеры и модерация.') : T('Общий чат выключен в «Модулях». Здесь остаются чат-бот и команды для зрителей.')));
+    var ctabs = mc ? [['chat', T('Лента')], ['platforms', T('Площадки')]] : [];
+    if (moduleOn('chatBot')) {
+      ctabs.push(['bot', T('Свои команды и таймеры')]);
+      ctabs.push(['mod', T('Модерация')]);
+    }
+    if (!ctabs.length) ctabs.push(['chat', T('Лента')]);
+    if (!ctabs.some(function (x) { return x[0] === TABS.chat; })) TABS.chat = ctabs[0][0];
+    root.appendChild(pageTabs(ctabs, TABS.chat, function (t) { TABS.chat = t; renderChat(); }));
     var t = TABS.chat;
+    if (t === 'bot') { renderChatBotPage(root); return; }
+    if (t === 'mod') { renderChatModPage(root); return; }
+    if (!S.chat) { root.appendChild(h('p', { class: 'muted', text: T('Загрузка…') })); return; }
     if (t === 'chat') {
       root.appendChild(h('div', { class: 'grid g-dock' },
         h('iframe', { class: 'chat-dock-frame', src: '/chat/dock?embed=1', title: T('Общий чат') }),
@@ -2911,8 +3996,6 @@
     } else if (t === 'platforms') {
       root.appendChild(h('div', { class: 'stack', id: 'chat-platforms' }));
       renderChatPlatforms();
-    } else {
-      root.appendChild(chatRulesCard());
     }
   }
 
@@ -2922,20 +4005,24 @@
     clear(box);
     var c = S.chat;
     var tw = chatTwitchView(c);
-    box.appendChild(statCard('Twitch', tw, c.twitch.loggedIn && (!c.twitch.read || !c.twitch.write)
-      ? [h('button', { class: 'small primary', text: T('Войти заново'), onclick: chatRelogin })] : null, { goto: ['chat', 'platforms'] }));
-    box.appendChild(statCard('YouTube', chatYoutubeView(c), null, { goto: ['chat', 'platforms'] }));
-    if (c.youtube.enabled && c.youtube.auth.status === 'ok') {
-      var u = c.youtube.chat.unitsToday || 0;
-      box.appendChild(h('p', { class: 'small muted', style: 'margin:0', text: T('Квота YouTube сегодня: {0} из {1} единиц (≈ 1 800 в час, пока идёт эфир).', [u.toLocaleString(I18N.locale()), (c.youtube.chat.quota || 10000).toLocaleString(I18N.locale())]) }));
-    }
+    var yt = chatYoutubeView(c);
+    var statusRows = [
+      h('div', { class: 'list-item' }, h('span', { class: 'dot ' + tw.cls }), h('b', { text: 'Twitch' }), h('span', { class: 'grow muted small', text: tw.text }),
+        c.twitch.loggedIn && (!c.twitch.read || !c.twitch.write) ? h('button', { class: 'small primary', text: T('Войти заново'), onclick: chatRelogin }) : goLink(T('Настроить'), 'chat', 'platforms')),
+      h('div', { class: 'list-item' }, h('span', { class: 'dot ' + yt.cls }), h('b', { text: 'YouTube' }), h('span', { class: 'grow muted small', text: yt.text }), goLink(T('Настроить'), 'chat', 'platforms')),
+    ];
+    box.appendChild(h('div', { class: 'card' },
+      h('h2', { text: T('Площадки чата') }),
+      h('div', { class: 'list' }, statusRows),
+      c.youtube.enabled && c.youtube.auth.status === 'ok'
+        ? h('p', { class: 'small muted', style: 'margin:10px 0 0', text: T('Квота YouTube сегодня: {0} из {1} единиц (≈ 1 800 в час, пока идёт эфир).', [(c.youtube.chat.unitsToday || 0).toLocaleString(I18N.locale()), (c.youtube.chat.quota || 10000).toLocaleString(I18N.locale())]) }) : null));
     var mode = c.overlay;
     box.appendChild(h('div', { class: mode === 'all' ? 'warnbox bad' : 'infobox', style: 'margin:0' },
       mode === 'all' ? T('Общий чат виден зрителям на экране стрима. Если вы стримите одновременно на Twitch и другие площадки, это нарушает правила Twitch.')
         : mode === 'twitch' ? T('На экране стрима — только чат Twitch. Общий чат видите только вы.')
           : T('Чат на экран стрима не выводится. Общий чат видите только вы.'),
-      ' ', goLink(T('Настроить →'), 'obs')));
-    box.appendChild(h('div', { class: 'small' }, goLink(T('Как добавить док чата в OBS →'), 'obs')));
+      ' ', goLink(T('Настроить →'), 'obs', 'sources')));
+    box.appendChild(h('div', { class: 'small' }, goLink(T('Как добавить док чата в OBS →'), 'obs', 'setup')));
   }
 
   function appendReadOnlyPlatforms(box, c) {
@@ -2999,7 +4086,11 @@
       translatorState = st;
       translatorPending = false;
       showTranslator();
-      translatorTimer = setTimeout(function () { loadTranslator(false); }, translatorState.state === 'busy' ? 650 : 4000);
+      if (translatorState.state === 'busy') {
+        translatorTimer = setTimeout(function () { loadTranslator(false); }, 650);
+      } else if (translatorState.state === 'offline') {
+        translatorTimer = setTimeout(function () { loadTranslator(false); }, 4000);
+      }
     });
   }
 
@@ -3012,27 +4103,114 @@
     var c = S.chat;
     var s = S.settings;
 
-    box.appendChild(h('div', { class: 'card' },
+    var transCard = h('div', { class: 'card' },
       h('h2', { text: T('Перевод чата') }),
       h('p', { class: 'muted small', id: 'translator-status', role: 'status' }),
       h('progress', { id: 'translator-progress', hidden: true, 'aria-label': T('Ход установки') }),
       h('button', { id: 'translator-install', class: 'small primary', disabled: true, onclick: function () { loadTranslator(true); } }),
-      settingField(T('Переводить входящие сообщения на язык панели'), 'chatAutoTranslate', { type: 'check', hint: T('Переводы появляются в доке и на телефоне для всех включённых площадок; для Twitch и YouTube бот также публикует перевод в исходном чате.') })));
-    showTranslator();
-    loadTranslator(false);
+      settingField(T('Переводить входящие сообщения на язык панели'), 'chatAutoTranslate', { type: 'check', hint: T('Переводы появляются в доке OBS и на телефоне для всех включённых площадок.') }),
+      settingField(T('Публиковать переводы Twitch в общий чат'), 'chatAutoTranslatePostToChat', { type: 'check', hint: T('Бот проверяет перевод на запрещённые слова и ссылки, указывает @ник зрителя и игнорирует других ботов. Переводы YouTube остаются только в доке и на телефоне для экономии квоты.') }),
+      settingField(T('Пауза между переводами одного зрителя (с)'), 'chatAutoTranslateUserCooldownSec', { type: 'number', min: 0, max: 300, hint: T('Действует только на публикацию в общий чат Twitch; в доке и на телефоне переводятся все сообщения подряд.') }));
 
     // Twitch
     var tw = chatTwitchView(c);
-    box.appendChild(h('div', { class: 'card' },
+    var twCard = h('div', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', null, icon('pulse'), ' Twitch'), h('span', { class: 'badge ' + tw.cls, text: tw.text })),
       settingField(T('Читать чат Twitch'), 'chatTwitch', { type: 'check', hint: T('Сообщения вашего канала в доке чата и (по желанию) на экране стрима.') }),
       c.twitch.loggedIn && (!c.twitch.read || !c.twitch.write) ? h('div', { class: 'warnbox', style: 'margin:10px 0 0' },
         T('Чтобы бот читал и писал в чат, Twitch должен разрешить это: нажмите «Войти заново» и подтвердите вход.'), ' ',
         h('button', { class: 'small primary', text: T('Войти заново'), onclick: chatRelogin })) : null,
       !c.twitch.loggedIn ? h('div', { class: 'warnbox', style: 'margin:10px 0 0' }, T('Бот не вошёл в Twitch. '), goLink(T('Войти →'), 'settings', 'twitch')) : null,
-      h('p', { class: 'small muted', style: 'margin:10px 0 0', text: T('Сообщения отправляются от вашего имени. Ссылки на YouTube и другие площадки бот в чат Twitch не отправляет — это запрещено правилами одновременной трансляции.') })));
+      h('p', { class: 'small muted', style: 'margin:10px 0 0', text: T('Ручные ответы из дока и с телефона отправляются от вашего имени. Ссылки на YouTube и другие площадки бот в чат Twitch не отправляет — это запрещено правилами одновременной трансляции.') }));
 
-    appendReadOnlyPlatforms(box, c);
+    // Аккаунт бота Twitch (2.30.0)
+    var bot = c.bot || { auth: { status: 'logged_out', message: '' }, loggedIn: false, login: '', sameAsStreamer: false };
+    var ba = bot.auth || { status: 'logged_out', message: '' };
+    var botBadge = ba.status === 'ok'
+      ? (bot.sameAsStreamer ? { cls: 'warn', text: T('Тот же аккаунт') } : { cls: 'ok', text: T('Подключено') })
+      : ba.status === 'pending' ? { cls: 'warn', text: T('Ожидание…') }
+        : { cls: '', text: T('Не подключено') };
+    var botBox;
+    if (ba.status === 'ok') {
+      botBox = h('div', null,
+        h('p', null, T('Аккаунт бота: '), h('b', { text: bot.login || '—' })),
+        bot.sameAsStreamer ? h('div', { class: 'warnbox', style: 'margin:8px 0' }, T('Вы вошли тем же аккаунтом, что и стример. Чтобы бот писал от своего имени, выйдите и войдите отдельным аккаунтом бота.')) : null,
+        h('div', { class: 'row' },
+          h('button', { class: 'danger', text: T('Отключить аккаунт бота'), onclick: function () { if (confirm(T('Отключить аккаунт бота? Автосообщения снова будут отправляться от имени стримера.'))) act(post('/api/chat/bot/logout'), T('Аккаунт бота отключён')).then(refreshChat); } })));
+    } else if (ba.status === 'pending') {
+      botBox = h('div', null,
+        h('p', { text: T('1. Откройте страницу Twitch (лучше в окне инкогнито, войдя аккаунтом бота). 2. Введите код ниже и разрешите доступ.') }),
+        h('div', { class: 'code-box', text: ba.userCode }),
+        h('div', { class: 'row' },
+          h('a', { class: 'btn primary', href: ba.verificationUri, target: '_blank', rel: 'noopener noreferrer', text: T('Открыть twitch.tv/activate') }),
+          h('button', { text: T('Отмена'), onclick: function () { act(post('/api/chat/bot/cancel')).then(refreshChat); } })),
+        h('p', { class: 'small muted', style: 'margin-top:8px', text: T('Ожидание подтверждения… Код действует до {0}.', [fmtTime(ba.expiresAt)]) }));
+    } else {
+      botBox = h('div', null,
+        ba.status === 'error' && ba.message ? h('p', { class: 'small muted', text: ba.message }) : null,
+        h('button', { class: 'primary', text: T('Подключить аккаунт бота'), disabled: !s.clientId, onclick: function () { act(post('/api/chat/bot/login')).then(refreshChat); } }));
+    }
+    var botCard = h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', { text: T('Аккаунт бота Twitch') }), h('span', { class: 'badge ' + botBadge.cls, text: botBadge.text })),
+      h('p', { class: 'small muted', style: 'margin:0 0 10px', text: T('Отдельный аккаунт для ответов бота (игры, переводы, сообщение о начале стрима). Если не подключён — бот пишет от имени стримера.') }),
+      howTo(T('Как создать и подключить аккаунт бота'), h('ol', null,
+        h('li', { text: T('Создайте второй бесплатный аккаунт на Twitch (в настройках безопасности основного аккаунта можно разрешить несколько аккаунтов на одну почту) и подтвердите почту или телефон.') }),
+        h('li', { text: T('Выдайте новому аккаунту права модератора на вашем канале командой /mod ИмяБота в чате Twitch.') }),
+        h('li', { text: T('Нажмите «Подключить аккаунт бота», откройте ссылку в окне инкогнито (под аккаунтом бота) и введите код.') }))),
+      h('div', { style: 'margin-top:12px' }, botBox));
+
+    // Сообщение о начале стрима (2.30.0 — замена Streamlabs)
+    var annColorSel = h('select', null, [
+      ['off', T('Обычное сообщение')],
+      ['primary', T('Объявление (цвет канала)')],
+      ['blue', T('Объявление (синее)')],
+      ['green', T('Объявление (зелёное)')],
+      ['orange', T('Объявление (оранжевое)')],
+      ['purple', T('Объявление (фиолетовое)')],
+    ].map(function (o) { return h('option', { value: o[0], text: o[1], selected: (s.streamOnlineAnnounceColor || 'off') === o[0] }); }));
+    annColorSel.addEventListener('change', function () { saveSetting('streamOnlineAnnounceColor', annColorSel.value); });
+    var annCard = h('div', { class: 'card' },
+      h('h2', { text: T('Сообщение о начале стрима') }),
+      settingField(T('Отправлять сообщение в чат Twitch при начале стрима'), 'streamOnlineAnnounce', { type: 'check', hint: T('Отправляется один раз за эфир от имени бота (или стримера).') }),
+      settingField(T('Текст сообщения'), 'streamOnlineMessage', { hint: T('Подстановки: {channel} — канал, {title} — название стрима, {game} — категория/игра.') }),
+      h('div', { class: 'field', style: 'margin-top:8px' }, h('label', { text: T('Оформление в чате') }), annColorSel),
+      h('div', { class: 'row', style: 'margin-top:10px' },
+        h('button', { class: 'small', text: T('Проверить в чате'), disabled: !c.twitch.loggedIn, onclick: function () { act(post('/api/chat/announce/test'), T('Сообщение отправлено в чат Twitch')); } })));
+
+    // 2.45.0: смайлы 7TV / BTTV / FFZ и удобства Дока чата OBS
+    var em = c.emotes || { counts: { sevenTv: 0, bttv: 0, ffz: 0, total: 0 }, loading: false };
+    var emCounts = em.counts || { sevenTv: 0, bttv: 0, ffz: 0, total: 0 };
+    var emBadge = em.loading ? { cls: 'warn', text: T('Загрузка…') }
+      : emCounts.total > 0 ? { cls: 'ok', text: T('Загружено: {0}', [emCounts.total]) }
+        : { cls: '', text: T('Нет смайлов') };
+    var emotesCard = h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', { text: T('Смайлы 7TV, BTTV и FFZ') }), h('span', { class: 'badge ' + emBadge.cls, text: emBadge.text })),
+      settingField(T('Смайлы 7TV'), 'chatEmotes7tv', { type: 'check', hint: T('Глобальные и канальные смайлы 7TV в Доке чата, на экране стрима и в пульте.') }),
+      settingField(T('Смайлы BetterTTV (BTTV)'), 'chatEmotesBttv', { type: 'check', hint: T('Глобальные и общие смайлы канала BTTV.') }),
+      settingField(T('Смайлы FrankerFaceZ (FFZ)'), 'chatEmotesFfz', { type: 'check', hint: T('Глобальные и канальные смайлы FFZ.') }),
+      h('div', { class: 'row', style: 'margin-top:10px;align-items:center' },
+        h('span', { class: 'badge', text: '7TV: ' + (emCounts.sevenTv || 0) }),
+        h('span', { class: 'badge', text: 'BTTV: ' + (emCounts.bttv || 0) }),
+        h('span', { class: 'badge', text: 'FFZ: ' + (emCounts.ffz || 0) }),
+        h('button', { class: 'small', text: T('Обновить смайлы'), disabled: !!em.loading, onclick: function () { act(post('/api/chat/emotes/refresh'), T('Списки смайлов обновлены')).then(refreshChat); } })));
+
+    var dockCard = h('div', { class: 'card' },
+      h('h2', { text: T('Удобства Дока чата OBS') }),
+      settingField(T('Пауза прокрутки при наведении мыши'), 'chatDockHoverPause', { type: 'check', hint: T('Чат в Доке OBS не «убегает», пока курсор над лентой сообщений.') }),
+      settingField(T('Подсветка упоминаний (@ник) и ключевых слов'), 'chatDockHighlight', { type: 'check', hint: T('Выделяет важные строки неоновой полоской в Доке OBS (на экран стрима не влияет).') }),
+      settingField(T('Ключевые слова для подсветки'), 'chatDockHighlightWords', { hint: T('Через запятую, например: рейд, клип, звук, микрофон.') }),
+      settingField(T('Тихий звук при подсветке'), 'chatDockHighlightSound', { type: 'check', hint: T('Короткий сигнал в Доке OBS, когда приходит сообщение с упоминанием или ключевым словом.') }),
+      h('p', { class: 'small muted', style: 'margin:10px 0 0', text: T('Кликните по нику в Доке чата OBS, чтобы открыть «Досье» зрителя с личной заметкой, историей и быстрой модерацией. При наведении на строку доступны кнопки закрепления (📌), удаления (🗑) и тайм-аута (⏱).') }));
+
+    box.appendChild(h('div', { class: 'grid cols-2' }, twCard, botCard));
+    box.appendChild(h('div', { class: 'grid cols-2' }, transCard, annCard));
+    box.appendChild(h('div', { class: 'grid cols-2' }, emotesCard, dockCard));
+    showTranslator();
+    loadTranslator(false);
+
+    var roGrid = h('div', { class: 'grid cols-2' });
+    appendReadOnlyPlatforms(roGrid, c);
+    box.appendChild(roGrid);
 
     // YouTube
     var yv = chatYoutubeView(c);
@@ -3089,6 +4267,10 @@
         h('a', { href: 'https://policies.google.com/privacy', target: '_blank', rel: 'noopener noreferrer', text: T('Политикой конфиденциальности Google') }),
         T('. Сообщения чата хранятся только в памяти бота. Отозвать доступ: '),
         h('a', { href: 'https://myaccount.google.com/permissions', target: '_blank', rel: 'noopener noreferrer', text: 'myaccount.google.com/permissions' }), '.')));
+    box.appendChild(h('div', { class: 'card setup-ready-card' },
+      h('details', null,
+        h('summary', null, icon('help'), h('span', { text: T('Правила площадок (Twitch и YouTube)') }), icon('chev', 'chev')),
+        h('div', { style: 'margin-top:12px' }, chatRulesCard()))));
   }
 
   function chatRulesCard() {
@@ -3115,52 +4297,447 @@
   }
   function renderChatParts() { renderChatSide(); renderChatPlatforms(); }
 
+  // ---------------- Свои команды и таймеры (2.31.0) ----------------
+  var chatBotMem = { data: null, loading: false, editing: null };
+  function loadChatBot(force) {
+    if (chatBotMem.loading && !force) return;
+    chatBotMem.loading = true;
+    api('GET', '/api/chatbot').then(function (r) {
+      chatBotMem.loading = false; chatBotMem.data = r.chatbot;
+      if (page === 'chat' && TABS.chat === 'bot') renderChat();
+    }, function (e) { chatBotMem.loading = false; toast(e.message, 'bad'); });
+  }
+  function renderChatBotPage(root) {
+    if (!chatBotMem.data) { root.appendChild(h('p', { class: 'muted', text: T('Загрузка…') })); loadChatBot(false); return; }
+    var D = chatBotMem.data;
+    var roleLabels = { all: T('Все'), sub: T('Подписчики'), vip: 'VIP', mod: T('Модераторы'), broadcaster: T('Только стример') };
+    var colorOpts = [
+      ['off', T('Обычное сообщение')],
+      ['primary', T('Объявление (цвет канала)')],
+      ['blue', T('Объявление (синее)')],
+      ['green', T('Объявление (зелёное)')],
+      ['orange', T('Объявление (оранжевое)')],
+      ['purple', T('Объявление (фиолетовое)')],
+    ];
+
+    // Общий выключатель + Импорт/Экспорт
+    var fileInp = h('input', { type: 'file', accept: '.json,application/json', hidden: true });
+    fileInp.addEventListener('change', function () {
+      var f = fileInp.files && fileInp.files[0];
+      fileInp.value = '';
+      if (!f) return;
+      var reader = new FileReader();
+      reader.onload = function () {
+        var parsed;
+        try { parsed = JSON.parse(String(reader.result || '')); } catch (e) { toast(T('Файл не является корректным JSON'), 'bad'); return; }
+        act(post('/api/chatbot/import', { data: parsed, mode: 'merge' }), T('Команды и таймеры импортированы')).then(function (r) {
+          if (r && r.chatbot) { chatBotMem.data = r.chatbot; chatBotMem.editing = null; renderChat(); }
+        });
+      };
+      reader.readAsText(f, 'utf-8');
+    });
+    root.appendChild(h('div', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('div', { class: 'row' },
+          h('h2', { text: T('Свой чат-бот') }),
+          h('span', { class: 'badge ' + (D.enabled ? 'ok' : ''), text: D.enabled ? T('Включён') : T('Выключен') })),
+        h('div', { class: 'row' },
+          h('button', { class: 'small', text: T('Импорт из JSON'), onclick: function () { fileInp.click(); } }),
+          h('button', { class: 'small', text: T('Экспорт в JSON'), onclick: function () {
+            api('GET', '/api/chatbot/export').then(function (exp) {
+              var blob = new Blob([JSON.stringify(exp, null, 2)], { type: 'application/json' });
+              var url = URL.createObjectURL(blob);
+              var a = document.createElement('a'); a.href = url; a.download = 'chatbot-commands.json'; a.click();
+              setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+            }, function (e) { toast(e.message, 'bad'); });
+          } }),
+          fileInp)),
+      opt(T('Включить свои команды и таймеры'),
+        T('Ответы отправляются от имени подключённого аккаунта бота (или стримера, если аккаунт бота не подключён). Настройки попадают в резервную копию.'),
+        toggle(!!D.enabled, function (v) {
+          act(post('/api/chatbot/enabled', { enabled: v })).then(function (r) { if (r && r.chatbot) { chatBotMem.data = r.chatbot; renderChat(); } });
+        }, T('Включить свои команды и таймеры')))));
+
+    // Карточка: Свои команды
+    var cmdCard = h('div', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('h2', null, T('Команды чата'), ' ', h('span', { class: 'badge', text: String(D.commands.length) })),
+        h('button', { class: 'small primary', text: T('+ Добавить команду'), onclick: function () { chatBotMem.editing = { kind: 'cmd', item: null }; renderChat(); } })));
+
+    if (chatBotMem.editing && chatBotMem.editing.kind === 'cmd') {
+      var cur = chatBotMem.editing.item || { name: '!', aliases: [], response: '', role: 'all', cooldownSec: 5, enabled: true };
+      var cName = h('input', { type: 'text', value: cur.name, placeholder: '!tg', maxlength: 40 });
+      var cAliases = h('input', { type: 'text', value: (cur.aliases || []).join(', '), placeholder: T('!тг') });
+      var cResp = h('textarea', { rows: 3, maxlength: 480, placeholder: T('Текст ответа бота в чат…') });
+      cResp.value = cur.response || '';
+      var cRole = h('select', null, [['all', roleLabels.all], ['sub', roleLabels.sub], ['vip', roleLabels.vip], ['mod', roleLabels.mod], ['broadcaster', roleLabels.broadcaster]].map(function (o) {
+        return h('option', { value: o[0], text: o[1], selected: (cur.role || 'all') === o[0] });
+      }));
+      var cCd = h('input', { type: 'number', min: 0, max: 3600, value: String(cur.cooldownSec != null ? cur.cooldownSec : 5) });
+      var cEnVal = cur.enabled !== false;
+      var saveCmd = function () {
+        var payload = { name: cName.value.trim(), aliases: cAliases.value, response: cResp.value.trim(), role: cRole.value, cooldownSec: Number(cCd.value), enabled: cEnVal };
+        var req = cur.id ? api('PUT', '/api/chatbot/command/' + encodeURIComponent(cur.id), payload) : post('/api/chatbot/command', payload);
+        act(req, T('Команда сохранена')).then(function (r) {
+          if (r && r.chatbot) { chatBotMem.data = r.chatbot; chatBotMem.editing = null; renderChat(); }
+        });
+      };
+      cmdCard.appendChild(h('div', { class: 'infobox', style: 'margin:0 0 12px' },
+        h('div', { class: 'form-grid' },
+          h('div', { class: 'field' }, h('label', { text: T('Команда') }), cName),
+          h('div', { class: 'field' }, h('label', { text: T('Псевдонимы (через запятую)') }), cAliases),
+          h('div', { class: 'field' }, h('label', { text: T('Кому доступна') }), cRole),
+          h('div', { class: 'field' }, h('label', { text: T('Пауза (секунды)') }), cCd)),
+        h('div', { class: 'field', style: 'margin-bottom:6px' }, h('label', { text: T('Ответ бота') }), cResp,
+          h('p', { class: 'hint', text: T('Подстановки: {user} — зритель, {target} — @ник из команды, {query} — текст после команды, {count} — счётчик вызовов, {channel}, {game}, {title}, {uptime}.') })),
+        opt(T('Команда включена'), '', toggle(cEnVal, function (v) { cEnVal = v; }, T('Команда включена'))),
+        h('div', { class: 'row', style: 'margin-top:8px' },
+          h('button', { class: 'small primary', text: T('Сохранить'), onclick: saveCmd }),
+          h('button', { class: 'small', text: T('Отмена'), onclick: function () { chatBotMem.editing = null; renderChat(); } }))));
+    }
+
+    if (!D.commands.length) {
+      cmdCard.appendChild(h('p', { class: 'empty', text: T('Команд пока нет. Нажмите «+ Добавить команду» или «Импорт из JSON».') }));
+    } else {
+      var cmdList = h('div', { class: 'list' });
+      D.commands.forEach(function (cmd) {
+        var meta = [roleLabels[cmd.role] || cmd.role, T('{0} с', [cmd.cooldownSec])];
+        if (cmd.aliases && cmd.aliases.length) meta.unshift(cmd.aliases.join(', '));
+        cmdList.appendChild(h('div', { class: 'bot-item' + (cmd.enabled ? '' : ' off') },
+          h('div', { class: 'bot-main' },
+            h('div', { class: 'bot-head' },
+              h('span', { class: 'bot-trig', text: cmd.name }),
+              h('span', { class: 'small muted', text: meta.join(' · ') })),
+            h('div', { class: 'bot-resp', text: cmd.response })),
+          h('div', { class: 'bot-acts' },
+            toggle(!!cmd.enabled, function (v) {
+              act(api('PUT', '/api/chatbot/command/' + encodeURIComponent(cmd.id), { enabled: v })).then(function (r) { if (r && r.chatbot) { chatBotMem.data = r.chatbot; renderChat(); } });
+            }, cmd.name),
+            h('button', { class: 'ghost small', text: T('Проверить'), onclick: function () { act(post('/api/chatbot/command/' + encodeURIComponent(cmd.id) + '/test'), T('Сообщение отправлено в чат Twitch')); } }),
+            h('button', { class: 'ghost small', text: T('Изменить'), onclick: function () { chatBotMem.editing = { kind: 'cmd', item: cmd }; renderChat(); } }),
+            h('button', { class: 'danger small', text: T('Удалить'), onclick: function () {
+              if (!confirm(T('Удалить команду {0}?', [cmd.name]))) return;
+              act(api('DELETE', '/api/chatbot/command/' + encodeURIComponent(cmd.id)), T('Команда удалена')).then(function (r) { if (r && r.chatbot) { chatBotMem.data = r.chatbot; renderChat(); } });
+            } }))));
+      });
+      cmdCard.appendChild(cmdList);
+    }
+    root.appendChild(cmdCard);
+
+    // Карточка: Таймеры
+    var tmrCard = h('div', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('h2', null, T('Таймеры в чат'), ' ', h('span', { class: 'badge', text: String(D.timers.length) })),
+        h('button', { class: 'small primary', text: T('+ Добавить таймер'), onclick: function () { chatBotMem.editing = { kind: 'tmr', item: null }; renderChat(); } })),
+      h('p', { class: 'hint', style: 'margin:-6px 0 10px', text: T('Таймеры срабатывают только когда стрим в эфире и в чате написали указанное число сообщений зрителей.') }));
+
+    if (chatBotMem.editing && chatBotMem.editing.kind === 'tmr') {
+      var curT = chatBotMem.editing.item || { name: '', message: '', intervalMin: 30, minLines: 10, enabled: true, announceColor: 'off' };
+      var tName = h('input', { type: 'text', value: curT.name, maxlength: 60, placeholder: T('Например, Соцсети') });
+      var tMsg = h('textarea', { rows: 3, maxlength: 480, placeholder: T('Текст сообщения для таймера…') });
+      tMsg.value = curT.message || '';
+      var tInt = h('input', { type: 'number', min: 2, max: 240, value: String(curT.intervalMin != null ? curT.intervalMin : 30) });
+      var tLines = h('input', { type: 'number', min: 0, max: 200, value: String(curT.minLines != null ? curT.minLines : 10) });
+      var tCol = h('select', null, colorOpts.map(function (o) { return h('option', { value: o[0], text: o[1], selected: (curT.announceColor || 'off') === o[0] }); }));
+      var tEnVal = curT.enabled !== false;
+      var saveTmr = function () {
+        var payload = { name: tName.value.trim(), message: tMsg.value.trim(), intervalMin: Number(tInt.value), minLines: Number(tLines.value), announceColor: tCol.value, enabled: tEnVal };
+        var req = curT.id ? api('PUT', '/api/chatbot/timer/' + encodeURIComponent(curT.id), payload) : post('/api/chatbot/timer', payload);
+        act(req, T('Таймер сохранён')).then(function (r) {
+          if (r && r.chatbot) { chatBotMem.data = r.chatbot; chatBotMem.editing = null; renderChat(); }
+        });
+      };
+      tmrCard.appendChild(h('div', { class: 'infobox', style: 'margin:0 0 12px' },
+        h('div', { class: 'form-grid' },
+          h('div', { class: 'field' }, h('label', { text: T('Название таймера') }), tName),
+          h('div', { class: 'field' }, h('label', { text: T('Интервал (минуты)') }), tInt),
+          h('div', { class: 'field' }, h('label', { text: T('Минимум сообщений в чате') }), tLines),
+          h('div', { class: 'field' }, h('label', { text: T('Оформление в чате') }), tCol)),
+        h('div', { class: 'field', style: 'margin-bottom:6px' }, h('label', { text: T('Текст сообщения') }), tMsg),
+        opt(T('Таймер включён'), '', toggle(tEnVal, function (v) { tEnVal = v; }, T('Таймер включён'))),
+        h('div', { class: 'row', style: 'margin-top:8px' },
+          h('button', { class: 'small primary', text: T('Сохранить'), onclick: saveTmr }),
+          h('button', { class: 'small', text: T('Отмена'), onclick: function () { chatBotMem.editing = null; renderChat(); } }))));
+    }
+
+    if (!D.timers.length) {
+      tmrCard.appendChild(h('p', { class: 'empty', text: T('Таймеров пока нет. Нажмите «+ Добавить таймер» или «Импорт из JSON».') }));
+    } else {
+      var tmrList = h('div', { class: 'list' });
+      D.timers.forEach(function (tmr) {
+        tmrList.appendChild(h('div', { class: 'bot-item' + (tmr.enabled ? '' : ' off') },
+          h('div', { class: 'bot-main' },
+            h('div', { class: 'bot-head' },
+              h('b', { text: tmr.name }),
+              h('span', { class: 'small muted', text: T('каждые {0} мин · от {1} сообщ.', [tmr.intervalMin, tmr.minLines]) })),
+            h('div', { class: 'bot-resp', text: tmr.message })),
+          h('div', { class: 'bot-acts' },
+            toggle(!!tmr.enabled, function (v) {
+              act(api('PUT', '/api/chatbot/timer/' + encodeURIComponent(tmr.id), { enabled: v })).then(function (r) { if (r && r.chatbot) { chatBotMem.data = r.chatbot; renderChat(); } });
+            }, tmr.name),
+            h('button', { class: 'ghost small', text: T('Проверить'), onclick: function () { act(post('/api/chatbot/timer/' + encodeURIComponent(tmr.id) + '/test'), T('Сообщение отправлено в чат Twitch')); } }),
+            h('button', { class: 'ghost small', text: T('Изменить'), onclick: function () { chatBotMem.editing = { kind: 'tmr', item: tmr }; renderChat(); } }),
+            h('button', { class: 'danger small', text: T('Удалить'), onclick: function () {
+              if (!confirm(T('Удалить таймер «{0}»?', [tmr.name]))) return;
+              act(api('DELETE', '/api/chatbot/timer/' + encodeURIComponent(tmr.id)), T('Таймер удалён')).then(function (r) { if (r && r.chatbot) { chatBotMem.data = r.chatbot; renderChat(); } });
+            } }))));
+      });
+      tmrCard.appendChild(tmrList);
+    }
+    root.appendChild(tmrCard);
+  }
+
+  // ---------------- Автомодерация чата (2.32.0) ----------------
+  var chatModMem = { data: null, loading: false };
+  function loadChatMod(force) {
+    if (chatModMem.loading && !force) return;
+    chatModMem.loading = true;
+    api('GET', '/api/moderation').then(function (r) {
+      chatModMem.loading = false; chatModMem.data = r.moderation;
+      if (page === 'chat' && TABS.chat === 'mod') renderChat();
+    }, function (e) { chatModMem.loading = false; toast(e.message, 'bad'); });
+  }
+  function renderChatModPage(root) {
+    if (!chatModMem.data) { root.appendChild(h('p', { class: 'muted', text: T('Загрузка…') })); loadChatMod(false); return; }
+    var D = chatModMem.data, st = D.settings, rd = D.ready || {};
+    var ruleNames = { slurs: T('Чёрный список'), links: T('Ссылки'), caps: T('КАПС'), emotes: T('Смайлики'), repeats: T('Повторы') };
+
+    function saveMod(patch, quiet) {
+      return api('PUT', '/api/moderation/settings', patch).then(function (r) {
+        if (r && r.moderation) { chatModMem.data = r.moderation; renderChat(); }
+        if (!quiet) toast(T('Сохранено'), 'ok');
+      }, function (e) { toast(e.message, 'bad'); });
+    }
+    function modNum(val, min, max, label, onChange) {
+      var el = h('input', { type: 'number', min: min, max: max, value: String(val), class: 'mod-num', 'aria-label': label });
+      el.addEventListener('change', function () { onChange(Number(el.value)); });
+      return el;
+    }
+    function modPill(label, checked, onChange) {
+      var on = !!checked;
+      var btnEl = h('button', { type: 'button', class: 'pill-toggle' + (on ? ' on' : ''), 'aria-pressed': on ? 'true' : 'false' },
+        h('span', { class: 'pt-dot', 'aria-hidden': 'true' }), label);
+      btnEl.addEventListener('click', function () {
+        on = !on;
+        btnEl.classList.toggle('on', on);
+        btnEl.setAttribute('aria-pressed', on ? 'true' : 'false');
+        onChange(on);
+      });
+      return btnEl;
+    }
+
+    // Верхняя карточка: состояние, главный тумблер и общие правила
+    var statusStrip = rd.delete && rd.timeout
+      ? h('div', { class: 'mod-status' },
+          h('span', { class: 'dot ok' }),
+          h('span', null, T('Права готовы: действует '), h('b', { text: rd.actor || '—' }), T(' · убедитесь, что ему выдан '), mono('/mod'), T(' в чате Twitch.')))
+      : h('div', { class: 'warnbox', style: 'margin:0 0 12px' },
+          T('Нет прав на удаление сообщений и тайм-ауты. Подключите аккаунт бота в '),
+          goLink(T('«Чат» → «Площадки»'), 'chat', 'platforms'),
+          T(' и выдайте ему /mod в чате.'));
+
+    root.appendChild(h('div', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('div', { class: 'row' },
+          h('h2', { text: T('Автомодерация чата Twitch') }),
+          h('span', { class: 'badge ' + (st.enabled ? 'ok' : ''), text: st.enabled ? T('Включена') : T('Выключена') })),
+        toggle(!!st.enabled, function (v) { saveMod({ enabled: v }); }, T('Автомодерация чата Twitch'))),
+      statusStrip,
+      rd.delete && rd.timeout && !rd.ownerDelete ? h('div', { class: 'hint', style: 'margin:0 0 10px' },
+        T('Чтобы удалять запрещённые слова и у модераторов, нажмите «Войти заново» в основном аккаунте Twitch ('),
+        goLink(T('Настройки → Twitch'), 'settings', 'twitch'), ').') : null,
+      opt(T('Предупреждения в чат'),
+        T('Бот коротко объяснит зрителю причину удаления или тайм-аута.'),
+        toggle(!!st.replyInChat, function (v) { saveMod({ replyInChat: v }); }, T('Предупреждения в чат'))),
+      opt(T('Освободить от спам-фильтров'),
+        T('Не проверять на КАПС, смайлики и повторы. Стримера фильтры не трогают; у модераторов удаляются только запрещённые слова (без тайм-аута).'),
+        h('div', { class: 'mod-pills' },
+          modPill('VIP', st.exemptVip, function (v) { saveMod({ exemptVip: v }); }),
+          modPill(T('Подписчики'), st.exemptSub, function (v) { saveMod({ exemptSub: v }); })))));
+
+    // Сетка 2x2: Чёрный список | Ссылки | Спам-фильтры | Проверка фразы
+    var slWords = h('textarea', { rows: 2, maxlength: 3000, placeholder: T('Например: слово1, слово2') });
+    slWords.value = st.slurs.customWords || '';
+    slWords.addEventListener('change', function () { saveMod({ slurs: { customWords: slWords.value } }); });
+
+    var slCard = h('div', { class: 'card' + (st.slurs.on ? '' : ' mod-card-off') },
+      h('div', { class: 'card-head' },
+        h('h2', null, T('Чёрный список'), ' ', h('span', { class: 'badge accent', text: T('{0} правил', [D.slurCount || 30]) })),
+        toggle(!!st.slurs.on, function (v) { saveMod({ slurs: { on: v } }); }, T('Чёрный список'))),
+      h('div', { class: 'mod-body' },
+        cLine(T('Тайм-аут'), modNum(st.slurs.timeoutSec, 0, 86400, T('Тайм-аут (секунды)'), function (n) { saveMod({ slurs: { timeoutSec: n } }); }), T('с · 0 = только удаление')),
+        h('div', { class: 'field', style: 'margin:12px 0 0' },
+          h('label', { text: T('Свои запрещённые слова') }),
+          slWords,
+          h('p', { class: 'hint', text: T('Через запятую или с новой строки. Обычный мат не блокируется; эти же правила работают при автопереводе чата.') }))));
+
+    var lnWl = h('textarea', { rows: 2, maxlength: 3000, placeholder: 'twitch.tv, clips.twitch.tv' });
+    lnWl.value = st.links.whitelist || '';
+    lnWl.addEventListener('change', function () { saveMod({ links: { whitelist: lnWl.value } }); });
+
+    var lnCard = h('div', { class: 'card' + (st.links.on ? '' : ' mod-card-off') },
+      h('div', { class: 'card-head' },
+        h('h2', null, T('Ссылки и !permit')),
+        toggle(!!st.links.on, function (v) { saveMod({ links: { on: v } }); }, T('Ссылки и !permit'))),
+      h('div', { class: 'mod-body' },
+        cLine(T('Тайм-аут'), modNum(st.links.timeoutSec, 0, 86400, T('Тайм-аут за ссылку (с)'), function (n) { saveMod({ links: { timeoutSec: n } }); }),
+          T('с ·'), mono('!permit'), modNum(st.links.permitSec, 10, 600, T('Время действия !permit @ник (с)'), function (n) { saveMod({ links: { permitSec: n } }); }), T('с')),
+        h('div', { class: 'field', style: 'margin:12px 0 0' },
+          h('label', { text: T('Белый список доменов и ссылок') }),
+          lnWl),
+        h('div', { class: 'mod-subrow' },
+          h('span', { class: 'small muted', text: T('Разрешить ссылки без !permit:') }),
+          h('div', { class: 'mod-pills' },
+            modPill('VIP', st.links.allowVip, function (v) { saveMod({ links: { allowVip: v } }); }),
+            modPill(T('Подписчики'), st.links.allowSub, function (v) { saveMod({ links: { allowSub: v } }); })))));
+
+    var spamActive = (st.caps.on ? 1 : 0) + (st.emotes.on ? 1 : 0) + (st.repeats.on ? 1 : 0);
+    var spamCard = h('div', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('h2', null, T('Спам-фильтры'), ' ', h('span', { class: 'badge' + (spamActive ? ' ok' : ''), text: T('{0} из 3', [spamActive]) }))),
+      h('div', { class: 'mod-rule' + (st.caps.on ? '' : ' off') },
+        h('div', { class: 'mod-rule-top' },
+          h('span', { class: 'opt-t', text: T('КАПС (заглавные буквы)') }),
+          toggle(!!st.caps.on, function (v) { saveMod({ caps: { on: v } }); }, T('КАПС'))),
+        cLine(T('От'), modNum(st.caps.maxPercent, 30, 100, T('Порог заглавных (%)'), function (n) { saveMod({ caps: { maxPercent: n } }); }),
+          T('% · от'), modNum(st.caps.minChars, 4, 200, T('Минимум букв'), function (n) { saveMod({ caps: { minChars: n } }); }),
+          T('букв · тайм-аут'), modNum(st.caps.timeoutSec, 0, 86400, T('Тайм-аут за КАПС (с)'), function (n) { saveMod({ caps: { timeoutSec: n } }); }), T('с'))),
+      h('div', { class: 'mod-rule' + (st.emotes.on ? '' : ' off') },
+        h('div', { class: 'mod-rule-top' },
+          h('span', { class: 'opt-t', text: T('Смайлики и эмодзи') }),
+          toggle(!!st.emotes.on, function (v) { saveMod({ emotes: { on: v } }); }, T('Смайлики и эмодзи'))),
+        cLine(T('Больше'), modNum(st.emotes.maxCount, 1, 100, T('Максимум смайликов в сообщении'), function (n) { saveMod({ emotes: { maxCount: n } }); }),
+          T('шт. · тайм-аут'), modNum(st.emotes.timeoutSec, 0, 86400, T('Тайм-аут за смайлики (с)'), function (n) { saveMod({ emotes: { timeoutSec: n } }); }), T('с'))),
+      h('div', { class: 'mod-rule' + (st.repeats.on ? '' : ' off') },
+        h('div', { class: 'mod-rule-top' },
+          h('span', { class: 'opt-t', text: T('Повторы символов, слов и сообщений') }),
+          toggle(!!st.repeats.on, function (v) { saveMod({ repeats: { on: v } }); }, T('Повторы'))),
+        cLine(T('От'), modNum(st.repeats.maxChars, 4, 100, T('Одинаковых символов подряд'), function (n) { saveMod({ repeats: { maxChars: n } }); }),
+          T('симв. или'), modNum(st.repeats.maxWords, 3, 30, T('Одинаковых слов подряд'), function (n) { saveMod({ repeats: { maxWords: n } }); }),
+          T('слов · тайм-аут'), modNum(st.repeats.timeoutSec, 0, 86400, T('Тайм-аут за повторы (с)'), function (n) { saveMod({ repeats: { timeoutSec: n } }); }), T('с'))));
+
+    // Проверка фразы без наказаний
+    var testInp = h('input', { type: 'text', placeholder: T('Введите фразу для проверки…'), maxlength: 500 });
+    var testOut = h('div', { class: 'mod-test-res', text: T('Проверяет по текущим настройкам — ничего не отправляет в чат.') });
+    var runTest = function () {
+      var pending = null;
+      var dirty = {};
+      if (slWords.value !== (st.slurs.customWords || '')) dirty.slurs = { customWords: slWords.value };
+      if (lnWl.value !== (st.links.whitelist || '')) dirty.links = { whitelist: lnWl.value };
+      pending = (dirty.slurs || dirty.links)
+        ? api('PUT', '/api/moderation/settings', dirty).then(function (r) { if (r && r.moderation) chatModMem.data = r.moderation; })
+        : Promise.resolve();
+      pending.then(function () { return api('POST', '/api/moderation/test', { text: testInp.value }); }).then(function (r) {
+        var res = r && r.result;
+        if (!res || !res.hit) {
+          testOut.className = 'mod-test-res ok';
+          testOut.textContent = T('Нарушений не найдено — сообщение пройдёт.');
+        } else {
+          testOut.className = 'mod-test-res warn';
+          var actTxt = res.timeoutSec > 0 ? T('тайм-аут {0} с', [res.timeoutSec]) : T('удаление сообщения');
+          testOut.textContent = T('Сработает фильтр «{0}» ({1}).', [ruleNames[res.rule] || res.rule, actTxt]);
+        }
+      }, function (e) { toast(e.message, 'bad'); });
+    };
+    testInp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); runTest(); } });
+
+    var testCard = h('div', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('h2', { text: T('Проверка фразы') }),
+        h('span', { class: 'badge', text: T('без наказаний') })),
+      h('div', { class: 'copy-field' }, testInp, h('button', { class: 'primary', text: T('Проверить'), onclick: runTest })),
+      testOut,
+      h('p', { class: 'hint', style: 'margin:12px 0 0' },
+        T('Модераторы в чате могут временно разрешить зрителю ссылку командой '), mono(T('!permit @ник')), T(' или '), mono(T('!разрешить @ник')), '.'));
+
+    root.appendChild(h('div', { class: 'grid cols-2' }, slCard, lnCard, spamCard, testCard));
+
+    // Журнал модерации — нативная таблица
+    var log = D.log || [];
+    var logCard = h('div', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('h2', null, T('Журнал модерации'), ' ', h('span', { class: 'badge', text: String(log.length) })),
+        log.length ? h('button', { class: 'ghost small', text: T('Очистить'), onclick: function () {
+          act(post('/api/moderation/log/clear'), T('Журнал модерации очищен')).then(function (r) { if (r && r.moderation) { chatModMem.data = r.moderation; renderChat(); } });
+        } }) : null));
+    if (!log.length) {
+      logCard.appendChild(h('p', { class: 'empty', text: T('Срабатываний пока не было.') }));
+    } else {
+      var tbody = h('tbody');
+      log.forEach(function (item) {
+        var actTxt = item.action === 'timeout' ? T('тайм-аут {0} с', [item.durationSec]) : T('удаление');
+        var badgeCls = item.rule === 'slurs' ? 'badge bad' : 'badge warn';
+        tbody.appendChild(h('tr', null,
+          h('td', { class: 'nw mono muted', text: fmtTime(item.at) }),
+          h('td', { class: 'nw' }, h('b', { text: item.user })),
+          h('td', { class: 'nw' }, h('span', { class: badgeCls, text: ruleNames[item.rule] || item.rule })),
+          h('td', { class: 'nw muted', text: actTxt }),
+          h('td', null,
+            h('div', { text: item.excerpt }),
+            item.error ? h('div', { class: 'small bad-text', text: item.error }) : null)));
+      });
+      logCard.appendChild(h('div', { class: 'table-wrap' },
+        h('table', { class: 'mod-log-table' },
+          h('thead', null, h('tr', null,
+            h('th', { text: T('Время') }),
+            h('th', { text: T('Зритель') }),
+            h('th', { text: T('Фильтр') }),
+            h('th', { text: T('Действие') }),
+            h('th', { text: T('Сообщение') }))),
+          tbody)));
+    }
+    root.appendChild(logCard);
+  }
+
   /** Карточки «Док чата» и «Чат на экране» для страницы OBS. */
   function chatObsCards(su) {
     var cur = S.settings.chatOverlay || 'off';
-    var modeSel = h('select', null, [['off', T('Выключен')], ['twitch', T('Только Twitch')], ['all', T('Все площадки (риск — на вас)')]].map(function (o) {
+    var modeSel = h('select', { 'aria-label': T('Что показывать') }, [['off', T('Выключен')], ['twitch', T('Только Twitch')], ['all', T('Все площадки (риск — на вас)')]].map(function (o) {
       return h('option', { value: o[0], text: o[1], selected: cur === o[0] });
     }));
     modeSel.addEventListener('change', function () {
       var v = modeSel.value;
-      if (v === 'all' && !confirm(T('Показать чат всех подключённых площадок зрителям на экране стрима?\n\nЕсли вы стримите одновременно на Twitch и другие площадки, это нарушает правила Twitch: сначала придёт предупреждение, затем возможны санкции. Ответственность — на вас.'))) { modeSel.value = cur; return; }
+      if (v === 'all' && !confirm(T('Показать общий чат (Twitch + YouTube) зрителям на экране стрима?\n\nЕсли вы стримите одновременно на Twitch и другие площадки, это нарушает правила Twitch: сначала придёт предупреждение, затем возможны санкции. Ответственность — на вас.'))) { modeSel.value = cur; return; }
       saveSetting('chatOverlay', v).then(renderObs);
     });
-    var isSlChat = streamApp() === 'streamlabs';
     return [
-      srcCard('dock', T('Док чата'), T('по желанию'), 'st-chatdock', h('span', null, T('Сообщения со всех подключённых площадок в одном окне {0}. Отсюда можно писать в Twitch и YouTube. Площадки — в разделе ', [appShort()]), goLink(T('«Чат» → «Площадки»'), 'chat', 'platforms'), '.'), [
-        isSlChat ? copyField(su.chatDockUrl, T('Адрес скопирован'), h('a', { class: 'btn', href: '/chat/dock', target: '_blank', text: T('Открыть') }))
-          : (su.chatDockLoader ? copyField(fileUrl(su.chatDockLoader), T('Адрес скопирован')) : copyField(su.chatDockUrl, T('Адрес скопирован'))),
+      srcCard('dock', T('Док чата'), T('по желанию'), 'st-chatdock', h('span', null, T('Общий чат в одном окне {0}. Отправка сообщений доступна для Twitch и YouTube. Настройки — в разделе ', [appShort()]), goLink(T('«Чат» → «Площадки»'), 'chat', 'platforms'), '.'), [
+        su.chatDockLoader ? copyField(fileUrl(su.chatDockLoader), T('Адрес скопирован')) : copyField(su.chatDockUrl, T('Адрес скопирован')),
         howTo(T('Как добавить'), h('div', null,
-          isSlChat ? h('ol', null,
-            h('li', { text: T('В Streamlabs Desktop: слева «Editor» → «Layout Editor».') }),
-            h('li', { text: T('Перетащите элемент «Website» в свободное место, вставьте адрес выше и нажмите «Save Changes».') }))
-          : h('ol', null,
+          h('ol', null,
             h('li', { text: T('В OBS откройте меню «Док-панели» → «Пользовательские док-панели браузера…».') }),
             h('li', { text: T('В пустой строке: имя — «Чат», адрес — скопируйте сюда:') }),
             h('li', { text: T('Нажмите «Применить» и перетащите окно к краю OBS.') })),
-          !isSlChat ? h('p', { class: 'small' }, h('b', { text: T('Streamlabs Desktop:') + ' ' }),
-            T('слева «Editor» → «Layout Editor» → перетащите элемент «Website» в свободное место, вставьте адрес ниже и нажмите «Save Changes».')) : null,
-          !isSlChat ? h('div', { class: 'field', style: 'margin:0' }, h('label', { text: T('Если адрес файла не открывается — используйте этот (тогда запускайте бота раньше OBS):') }),
-            copyField(su.chatDockUrl, T('Адрес скопирован'), h('a', { class: 'btn', href: '/chat/dock', target: '_blank', text: T('Открыть') }))) : null)),
+          h('p', { class: 'small' }, h('b', { text: T('Streamlabs Desktop:') + ' ' }),
+            T('слева «Editor» → «Layout Editor» → перетащите элемент «Website» в свободное место, вставьте адрес ниже и нажмите «Save Changes».')),
+          h('div', { class: 'field', style: 'margin:0' }, h('label', { text: T('Если адрес файла не открывается — используйте этот (тогда запускайте бота раньше OBS):') }),
+            copyField(su.chatDockUrl, T('Адрес скопирован'), h('a', { class: 'btn', href: '/chat/dock', target: '_blank', text: T('Открыть') }))))),
       ]),
       srcCard('list', T('Чат на экране'), T('по желанию'), 'st-chatoverlay', T('Сообщения чата поверх стрима для зрителей: значок площадки, ник, текст, смайлики Twitch. Команды «!…» и известные боты не показываются.'), [
-        h('div', { class: 'form-grid' },
-          h('div', { class: 'field' }, h('label', { text: T('Что показывать') }), modeSel),
-          settingField(T('Стиль'), 'chatOverlayStyle', { type: 'select', options: [['dark', T('Тёмный')], ['light', T('Светлый')], ['clear', T('Без фона')]] }),
-          settingField(T('Размер, %'), 'chatOverlayScale', { type: 'number', min: 50, max: 300 }),
-          settingField(T('Исчезать через, с'), 'chatOverlayHideSec', { type: 'number', min: 0, max: 3600, hint: T('0 — не исчезать') })),
-        cur === 'all' ? h('div', { class: 'warnbox bad', style: 'margin:0' }, T('Общий чат виден зрителям. При одновременной трансляции на Twitch и другие площадки это нарушает правила Twitch («Чат» → «Правила площадок»).'))
-          : cur === 'twitch' ? h('div', { class: 'infobox', style: 'margin:0' }, T('На экране — только чат Twitch: так можно и при одновременной трансляции.'))
-            : h('div', { class: 'infobox', style: 'margin:0' }, T('Сейчас выключено: источник можно добавить заранее, на экране ничего не появится.')),
-        h('div', { class: 'chat-overlay-preview' }, h('iframe', { src: '/chat/overlay?preview=1', title: T('Предпросмотр чата на экране') })),
+        h('div', { class: 'chat-overlay-editor' },
+          h('div', { class: 'chat-overlay-controls' },
+            h('div', { class: 'form-grid' },
+              h('div', { class: 'field' }, h('label', { text: T('Что показывать') }), modeSel),
+              settingField(T('Стиль'), 'chatOverlayStyle', { type: 'select', options: [['neon', T('Неон')], ['dark', T('Тёмный')], ['light', T('Светлый')], ['clear', T('Без фона')]] }),
+              settingField(T('Размер, %'), 'chatOverlayScale', { type: 'number', min: 50, max: 300 }),
+              settingField(T('Сообщений на экране'), 'chatOverlayMax', { type: 'number', min: 3, max: 30, step: 1 }),
+              settingField(T('Значок площадки'), 'chatOverlayPlatformIcon', { type: 'select', options: [['auto', T('Только для общего чата')], ['always', T('Всегда')], ['never', T('Скрыть')]] }),
+              settingField(T('Исчезать через, с'), 'chatOverlayHideSec', { type: 'number', min: 0, max: 3600, hint: T('0 — не исчезать') })),
+            settingField(T('Значки ролей'), 'chatOverlayBadges', { type: 'check' }),
+            cur === 'all' ? h('div', { class: 'warnbox bad', style: 'margin:0' }, T('Общий чат виден зрителям. При одновременной трансляции на Twitch и другие площадки это нарушает правила Twitch («Чат» → «Правила площадок»).'))
+              : cur === 'twitch' ? h('div', { class: 'infobox', style: 'margin:0' }, T('На экране — только чат Twitch: так можно и при одновременной трансляции.'))
+                : h('div', { class: 'infobox', style: 'margin:0' }, T('Сейчас выключено: источник можно добавить заранее, на экране ничего не появится.'))),
+          h('figure', { class: 'chat-overlay-example' },
+            h('figcaption', null, T('Пример чата'), h('span', { class: 'mono', text: '500 × 920' })),
+            h('div', { class: 'chat-overlay-preview' }, h('iframe', { src: '/chat/overlay?embed=1&demo=1', title: T('Предпросмотр чата на экране') })),
+            h('a', { class: 'btn small', href: '/chat/overlay?demo=1', target: '_blank', rel: 'noopener', text: T('Открыть пример в окне') }))),
         su.chatOverlayLoader ? copyField(su.chatOverlayLoader, T('Путь скопирован')) : copyField(su.chatOverlayUrl, T('Адрес скопирован')),
         howTo(T('Как добавить'), h('div', null,
           h('ol', null,
-            h('li', { text: isSlChat ? T('В Streamlabs Desktop в нужной сцене: «+» в «Источниках» → «Веб-источник» (Browser Source). Название: «Чат».') : T('В OBS в нужной сцене: «+» в «Источниках» → «Браузер». Название: «Чат».') }),
+            h('li', { text: T('В OBS в нужной сцене: «+» в «Источниках» → «Браузер». Название: «Чат».') }),
             h('li', { text: T('Поставьте галочку «Локальный файл» и выберите файл (путь можно вставить в строку «Имя файла»):') }),
-            h('li', { text: T('Ширина 500, высота 600. Нажмите «ОК» и перетащите источник куда удобно.') })),
-          su.chatOverlayLoader ? h('div', { class: 'field', style: 'margin:0' }, h('label', { text: T('Или адрес (URL) — тогда запускайте бота раньше {0}:', [appShort()]) }), copyField(su.chatOverlayUrl, T('Адрес скопирован'))) : null)),
+            h('li', { text: T('Для колонки как в примере укажите ширину 500 и высоту 920. Нажмите «ОК» и разместите чат в сцене.') })),
+          su.chatOverlayLoader ? h('div', { class: 'field', style: 'margin:0' }, h('label', { text: T('Или адрес (URL) — тогда запускайте бота раньше OBS:') }), copyField(su.chatOverlayUrl, T('Адрес скопирован'))) : null)),
       ]),
     ];
   }
@@ -3189,7 +4766,7 @@
       h('li', { text: T('Включите «Управление аудио через Streamlabs Desktop» (Control audio via Streamlabs Desktop) — звук оповещений появится в «Микшере» и попадёт в эфир. Выключите «Отключать источник, когда не видим» — иначе оповещения ждут, пока сцена неактивна.') }),
       h('li', { text: T('Чтобы слышать оповещения в наушниках: «Микшер» → шестерёнка → «Дополнительные настройки звука» → у «Alert Bot» в столбце «Мониторинг звука» выберите «Мониторинг и вывод звука».') }),
       h('li', { text: T('Добавьте ОДИН источник. В других сценах: «+» → «Веб-источник» → «Добавить существующий источник» → «Alert Bot» — иначе звук будет двоиться.') }),
-      h('li', { text: T('Нажмите «Тестовое оповещение» на Пульте. Звук играет сам, без кликов — как и в OBS.') }))
+      h('li', { text: T('Нажмите «Проверить оповещение» на «Эфире». Звук играет сам, без кликов — как и в OBS.') }))
       : h('ol', null,
         h('li', { text: T('В OBS: «Источники» → «+» → «Браузер». Название: «Alert Bot».') }),
         fileStep('OBS'),
@@ -3197,8 +4774,9 @@
         h('li', { text: T('Включите «Управлять аудио через OBS». Выключите «Отключать источник, когда он не виден» — иначе оповещения ждут, пока сцена неактивна.') }),
         h('li', { text: T('Чтобы слышать оповещения в наушниках: «Расширенные свойства аудио» → «Мониторинг звука» → «Монитор и вывод».') }),
         h('li', { text: T('Добавьте ОДИН источник и используйте его во всех сценах через «Добавить существующий» — иначе звук будет двоиться.') }),
-        h('li', { text: T('Нажмите «Тестовое оповещение» на Пульте.') }));
+        h('li', { text: T('Нажмите «Проверить оповещение» на «Эфире».') }));
   }
+
 
   function renderObs() {
     var root = clear($('page-obs'));
@@ -3206,127 +4784,139 @@
     var appSwitch = h('div', { class: 'tabs', style: 'margin:0', role: 'group', 'aria-label': T('Где идёт стрим') }, ['obs', 'streamlabs'].map(function (k) {
       return h('button', { class: cur === k ? 'active' : '', 'aria-pressed': cur === k ? 'true' : 'false', text: APPS[k].name, onclick: function () { saveSetting('streamApp', k).then(loadStats).then(renderObs); } });
     }));
-    root.appendChild(pageHead('OBS / Streamlabs', T('Всё, что добавляется в программу для стрима, — на одной странице. Зелёная метка — источник сейчас на связи с ботом.'), [appSwitch]));
+    root.appendChild(pageHead('OBS / Streamlabs', T('Подключение, доки и источники на экране стрима. Зелёный значок — источник сейчас на связи с ботом.'), [appSwitch]));
+    var obsTabs = [['setup', T('Подключение и доки')], ['sources', T('Источники на экране')]];
+    if (!obsTabs.some(function (x) { return x[0] === TABS.obs; })) TABS.obs = 'setup';
+    root.appendChild(pageTabs(obsTabs, TABS.obs, function (t) { TABS.obs = t; renderObs(); }));
     if (!ST) { root.appendChild(h('p', { class: 'muted', text: T('Загрузка…') })); loadStats().then(function () { if (page === 'obs') renderObs(); }); return; }
     var su = ST.setup;
     var st = S.status;
+    var s = S.settings;
     var isSl = cur === 'streamlabs';
+    var tab = TABS.obs;
     if (streamlabsDetected(st)) root.appendChild(h('div', { class: 'tips' }, switchToStreamlabsBox()));
     if (loaderTipNeeded(st)) root.appendChild(h('div', { class: 'tips' }, loaderTipBox()));
 
-    // 1. Оповещения
-    root.appendChild(srcCard('bolt', T('Оповещения'), T('обязательно'), 'st-alerts', T('Показывает звук, видео и подписи наград поверх стрима.'), [
-      S.overlayLoader ? h('div', { class: 'field' }, h('label', { text: T('Файл для источника — рекомендуется') }),
-        copyField(S.overlayLoader, T('Путь скопирован'), btn('folder', T('Папка'), { onclick: function () { act(post('/api/open-folder', { which: 'data' })); } })),
-        h('div', { class: 'hint', text: T('В свойствах источника «Браузер» поставьте галочку «Локальный файл» и выберите этот файл. Тогда неважно, что запущено раньше — {0} или бот: источник дождётся бота и подключится сам.', [appShort()]) })) : null,
-      howTo(T('Как добавить'), h('div', null, sourceSteps(cur),
-        S.overlayLoader ? h('p', { class: 'small muted', style: 'margin:0 0 6px', text: T('Источник уже добавлен по адресу? Откройте его свойства, поставьте «Локальный файл», выберите файл выше и нажмите «ОК» — остальное менять не нужно.') }) : null,
-        h('p', { class: 'small muted', style: 'margin:0', text: T('Не держите источник одновременно в OBS и в Streamlabs: если обе программы открыты, оповещение прозвучит дважды.') }))),
-      howTo(S.overlayLoader ? T('Или адрес (URL) — тогда запускайте бота раньше {0}', [appShort()]) : T('Адрес для Browser Source (OBS Studio или Streamlabs Desktop)'),
-        copyField(S.overlayUrl, T('Адрес скопирован'), h('a', { class: 'btn', href: '/overlay', target: '_blank', text: T('Открыть') }))),
-    ]));
-
-    // 2. Док статистики
-    var dockFile = fileUrl(su.dockLoader);
-    root.appendChild(srcCard('dock', T('Док статистики'), T('по желанию'), 'st-dock', T('Окно рядом со «Сценами»: время эфира, зрители, чат, очередь, проверка текста, счётчики, метки.'), [
-      isSl ? copyField(su.dockUrl, T('Адрес скопирован'), h('a', { class: 'btn', href: '/stats/dock', target: '_blank', text: T('Открыть') }))
-        : (dockFile ? copyField(dockFile, T('Адрес скопирован')) : copyField(su.dockUrl, T('Адрес скопирован'))),
-      howTo(T('Как добавить'), h('div', null,
-        isSl ? h('ol', null,
-          h('li', { text: T('В Streamlabs Desktop: слева «Editor» → «Layout Editor».') }),
-          h('li', { text: T('Перетащите элемент «Website» в свободное место, вставьте адрес выше и нажмите «Save Changes».') }),
-          h('li', { text: T('Значок ⚙ в доке — какие плитки и разделы показывать и за какими микрофонами следить.') }))
-        : h('ol', null,
-          h('li', { text: T('В OBS откройте меню «Док-панели» → «Пользовательские док-панели браузера…».') }),
-          h('li', { text: T('В пустой строке: имя — «Статистика», адрес — скопируйте сюда:') }),
-          h('li', { text: T('Нажмите «Применить». Появится окно — перетащите его к краю OBS, рядом с «Микшером» или «Сценами».') }),
-          h('li', { text: T('Значок ⚙ в доке — какие плитки и разделы показывать и за какими микрофонами следить.') })),
-        !isSl ? h('p', { class: 'small' }, h('b', { text: T('Streamlabs Desktop:') + ' ' }),
-          T('слева «Editor» → «Layout Editor» → перетащите элемент «Website» в свободное место, вставьте адрес ниже и нажмите «Save Changes».')) : null,
-        !isSl ? h('div', { class: 'field', style: 'margin:0' }, h('label', { text: T('Если адрес файла не открывается — используйте этот (тогда запускайте бота раньше OBS):') }),
-          copyField(su.dockUrl, T('Адрес скопирован'), h('a', { class: 'btn', href: '/stats/dock', target: '_blank', text: T('Открыть') }))) : null)),
-    ]));
-
-    // 3. Статистика на экране
-    var s = S.settings;
-    var chosen = String(s.statsOverlayFields || '').split(',').filter(Boolean);
-    var checks = h('div', { class: 'stats-fields' }, OVERLAY_FIELDS.map(function (f) {
-      var cb = h('input', { type: 'checkbox', checked: chosen.indexOf(f[0]) >= 0 });
-      cb.addEventListener('change', function () {
-        var next = OVERLAY_FIELDS.map(function (x) { return x[0]; }).filter(function (id) {
-          return id === f[0] ? cb.checked : chosen.indexOf(id) >= 0;
-        });
-        chosen = next;
-        saveSetting('statsOverlayFields', next.join(','));
-      });
-      return h('label', { class: 'check' }, cb, T(f[1]));
-    }));
-    root.appendChild(srcCard('chart', T('Статистика на экране'), T('по желанию'), 'st-overlay', T('Зрители увидят выбранные показатели поверх стрима. Изменения применяются сразу — источник в {0} трогать не нужно.', [appShort()]), [
-      h('div', { class: 'stats-overlay-preview' }, h('iframe', { src: '/stats/overlay?preview=1', title: T('Предпросмотр overlay статистики') })),
-      howTo(T('Что показывать и как'), h('div', null, checks,
+    if (tab === 'setup') {
+      root.appendChild(h('div', { class: 'card' }, h('h2', { text: T('Программа для стрима') }),
+        h('p', { class: 'hint', text: T('Оповещения, статистика, Студия, действия со сценами и моменты работают в обеих программах. Выбор влияет на способ подключения, запуск, резервную копию сцен и подсказки.') }),
         h('div', { class: 'form-grid' },
-          settingField(T('Расположение'), 'statsOverlayLayout', { type: 'select', options: [['row', T('В строку')], ['column', T('В столбик')]] }),
-          settingField(T('Стиль'), 'statsOverlayStyle', { type: 'select', options: [['dark', T('Тёмный')], ['light', T('Светлый')], ['clear', T('Без фона')], ['twitch', T('Фиолетовый')]] }),
-          settingField(T('Размер, %'), 'statsOverlayScale', { type: 'number', min: 50, max: 300 })),
-        settingField(T('Подписи под числами'), 'statsOverlayLabels', { type: 'check' }))),
-      su.overlayLoader ? copyField(su.overlayLoader, T('Путь скопирован')) : copyField(su.overlayUrl, T('Адрес скопирован')),
-      howTo(T('Как добавить'), h('div', null,
-        h('ol', null,
-          h('li', { text: isSl ? T('В Streamlabs Desktop в нужной сцене: «+» в «Источниках» → «Веб-источник» (Browser Source). Название: «Статистика».') : T('В OBS в нужной сцене: «+» в «Источниках» → «Браузер». Название: «Статистика».') }),
-          h('li', { text: T('Поставьте галочку «Локальный файл» и выберите файл (путь можно вставить в строку «Имя файла»):') }),
-          h('li', { text: T('Ширина 1920, высота 300 (для столбика — 400 × 800). Нажмите «ОК» и перетащите источник куда удобно.') })),
-        su.overlayLoader ? h('div', { class: 'field', style: 'margin:0' }, h('label', { text: T('Или адрес (URL) — тогда запускайте бота раньше {0}:', [appShort()]) }), copyField(su.overlayUrl, T('Адрес скопирован'))) : null)),
-    ]));
+          isSl ? settingField(T('Путь к Streamlabs Desktop («Streamlabs OBS.exe» / «Streamlabs Desktop.exe»)'), 'streamlabsExePath', { hint: T('Оставьте пустым — бот сам найдёт программу в Program Files.') })
+            : settingField(T('Путь к OBS (obs64.exe)'), 'obsExePath'),
+          isSl ? settingField(T('Папка настроек Streamlabs (slobs-client)'), 'streamlabsConfigDir')
+            : settingField(T('Папка настроек OBS'), 'obsConfigDir')),
+        settingField(T('Запускать {0} при автозапуске бота', [appShort()]), 'launchObsWithBot', { type: 'check' }),
+        h('div', { class: 'row', style: 'margin-top:12px' },
+          btn('power', T('Запустить {0}', [appShort()]), { onclick: function () { act(post('/api/obs/launch')).then(function (r) { toast(r.already ? T('{0} уже запущен', [appName()]) : T('{0} запускается', [appName()]), 'ok'); }); } }),
+          btn('download', T('Резервная копия сцен {0}', [appShort()]), { onclick: function () { act(post('/api/obs/backup')).then(function (r) { toast(T('Копия сохранена: {0}', [r.dir]), 'ok'); }); } }),
+          btn('folder', T('Папка копий сцен {0}', [appShort()]), { class: 'ghost', onclick: function () { act(post('/api/open-folder', { which: 'backups' })); } }))));
 
-    // 4. Счётчики на экране
-    root.appendChild(srcCard('hash', T('Счётчики на экране'), T('по желанию'), 'st-counter',
-      h('span', null, T('Числа «Смерти», «Победы» и другие. Сами счётчики, их стиль и размер — в разделе '), goLink(T('«Стрим» → «Счётчики»'), 'stream', 'counters'), '.'), [
-        su.counterLoader ? copyField(su.counterLoader, T('Путь скопирован')) : copyField(su.counterUrl, T('Адрес скопирован')),
-        howTo(T('Как добавить'), h('ol', null,
-          h('li', { text: isSl ? T('В Streamlabs Desktop в нужной сцене: «+» в «Источниках» → «Веб-источник» (Browser Source). Название: «Счётчики».') : T('В OBS в нужной сцене: «+» в «Источниках» → «Браузер». Название: «Счётчики».') }),
-          h('li', { text: T('Поставьте галочку «Локальный файл» и выберите файл (путь можно вставить в строку «Имя файла»):') }),
-          h('li', { text: T('Ширина 600, высота 400. Нажмите «ОК» и перетащите источник куда удобно. Счётчики без галочки «на экране» видны только в доке.') }))),
+      root.appendChild(isSl
+        ? srcCard('layers', T('Подключение к Streamlabs Desktop'), T('для битрейта, кадров, Студии, действий и моментов'), 'st-ws',
+            T('Битрейт, разрешение, потери кадров, микрофоны, сцены, действия и буфер повтора бот получает из Streamlabs Desktop. На этом компьютере подключение работает автоматически по локальному каналу — токен нужен только при подключении через WebSocket.'), [
+              h('div', { class: 'form-grid' },
+                streamlabsTokenField(su),
+                settingField(T('Порт (0 — авто, обычно 59650)'), 'streamlabsWsPort', { type: 'number', min: 0, max: 65535 })),
+              howTo(T('Как включить (если автоподключение не сработало)'), h('ol', null,
+                h('li', { text: T('Откройте в Streamlabs Desktop: «Настройки» → «Удалённое управление» (Remote Control).') }),
+                h('li', { text: T('Нажмите на QR-код и выберите «Показать подробности» (Show Details).') }),
+                h('li', { text: T('Скопируйте API Token в поле выше и при необходимости укажите порт (по умолчанию 59650).') }))),
+            ])
+        : srcCard('layers', T('Подключение к OBS (WebSocket)'), T('для битрейта, кадров, Студии и точного времени'), 'st-ws',
+            T('Битрейт, разрешение, потери кадров, сцены и микшер бот берёт прямо из OBS — через встроенный сервер WebSocket.'), [
+              h('div', { class: 'form-grid' },
+                obsPasswordField(su),
+                settingField(T('Порт (0 — как в OBS)'), 'obsWsPort', { type: 'number', min: 0, max: 65535 })),
+              howTo(T('Как включить'), h('ol', null,
+                h('li', { text: T('В OBS: меню «Сервис» → «Настройки сервера WebSocket».') }),
+                h('li', { text: T('Поставьте галочку «Включить сервер WebSocket» и нажмите «Применить».') }),
+                h('li', { text: su.obs.fileFound ? T('Пароль вводить не нужно — бот прочитает его из настроек OBS сам.') : T('Нажмите «Показать сведения о подключении», скопируйте пароль и вставьте выше.') }))),
+            ]));
+
+      root.appendChild(h('h3', { class: 'obs-group', text: isSl ? T('Доки в Streamlabs Desktop') : T('Доки в OBS') }));
+      var dockFile = fileUrl(su.dockLoader);
+      root.appendChild(srcCard('dock', T('Док статистики'), T('по желанию'), 'st-dock', T('Окно рядом со «Сценами»: время эфира, зрители, чат, очередь, проверка текста, счётчики, метки.'), [
+        isSl ? copyField(su.dockUrl, T('Адрес скопирован'), h('a', { class: 'btn', href: '/stats/dock', target: '_blank', text: T('Открыть') }))
+          : (dockFile ? copyField(dockFile, T('Адрес скопирован')) : copyField(su.dockUrl, T('Адрес скопирован'))),
+        howTo(T('Как добавить'), h('div', null,
+          isSl ? h('ol', null,
+            h('li', { text: T('В Streamlabs Desktop: слева «Editor» → «Layout Editor».') }),
+            h('li', { text: T('Перетащите элемент «Website» в свободное место, вставьте адрес выше и нажмите «Save Changes».') }),
+            h('li', { text: T('Значок ⚙ в доке — какие плитки и разделы показывать и за какими микрофонами следить.') }))
+          : h('ol', null,
+            h('li', { text: T('В OBS откройте меню «Док-панели» → «Пользовательские док-панели браузера…».') }),
+            h('li', { text: T('В пустой строке: имя — «Статистика», адрес — скопируйте сюда:') }),
+            h('li', { text: T('Нажмите «Применить». Появится окно — перетащите его к краю OBS, рядом с «Микшером» или «Сценами».') }),
+            h('li', { text: T('Значок ⚙ в доке — какие плитки и разделы показывать и за какими микрофонами следить.') })),
+          !isSl ? h('p', { class: 'small' }, h('b', { text: T('Streamlabs Desktop:') + ' ' }),
+            T('слева «Editor» → «Layout Editor» → перетащите элемент «Website» в свободное место, вставьте адрес ниже и нажмите «Save Changes».')) : null,
+          !isSl ? h('div', { class: 'field', style: 'margin:0' }, h('label', { text: T('Если адрес файла не открывается — используйте этот (тогда запускайте бота раньше OBS):') }),
+            copyField(su.dockUrl, T('Адрес скопирован'), h('a', { class: 'btn', href: '/stats/dock', target: '_blank', text: T('Открыть') }))) : null)),
+        howTo(T('Предпросмотр док-панели'), h('iframe', { class: 'stats-dock-frame', src: '/stats/dock?embed=1', title: T('Предпросмотр док-панели') })),
+      ]));
+      if (moduleOn('multichat')) root.appendChild(chatObsCards(su)[0]);
+    } else {
+      // 1. Оповещения
+      root.appendChild(srcCard('bolt', T('Оповещения'), T('обязательно'), 'st-alerts', T('Показывает звук, видео, события Twitch и подписи наград поверх стрима.'), [
+        S.overlayLoader ? h('div', { class: 'field' }, h('label', { text: T('Файл для источника — рекомендуется') }),
+          copyField(S.overlayLoader, T('Путь скопирован'), btn('folder', T('Папка'), { onclick: function () { act(post('/api/open-folder', { which: 'data' })); } })),
+          h('div', { class: 'hint', text: T('В свойствах источника «Браузер» поставьте галочку «Локальный файл» и выберите этот файл. Тогда неважно, что запущено раньше — {0} или бот: источник дождётся бота и подключится сам.', [appShort()]) })) : null,
+        howTo(T('Как добавить'), h('div', null, sourceSteps(cur),
+          S.overlayLoader ? h('p', { class: 'small muted', style: 'margin:0 0 6px', text: T('Источник уже добавлен по адресу? Откройте его свойства, поставьте «Локальный файл», выберите файл выше и нажмите «ОК» — остальное менять не нужно.') }) : null,
+          h('p', { class: 'small muted', style: 'margin:0', text: T('Не держите источник одновременно в OBS и в Streamlabs: если обе программы открыты, оповещение прозвучит дважды.') }))),
+        howTo(S.overlayLoader ? T('Или адрес (URL) — тогда запускайте бота раньше {0}', [appShort()]) : T('Адрес для Browser Source (OBS Studio или Streamlabs Desktop)'),
+          copyField(S.overlayUrl, T('Адрес скопирован'), h('a', { class: 'btn', href: '/overlay', target: '_blank', text: T('Открыть') }))),
       ]));
 
-    // 5–6. Общий чат: док и экран (2.1.0)
-    chatObsCards(su).forEach(function (c) { root.appendChild(c); });
+      // 2. Статистика на экране (без обычных галочек — чипы-переключатели)
+      var chosen = String(s.statsOverlayFields || '').split(',').filter(Boolean);
+      var checks = h('div', { class: 'chips' }, OVERLAY_FIELDS.map(function (f) {
+        var on = chosen.indexOf(f[0]) >= 0;
+        var b = h('button', { type: 'button', class: 'pill-toggle' + (on ? ' on' : ''), 'aria-pressed': on ? 'true' : 'false' },
+          h('span', { class: 'pt-dot', 'aria-hidden': 'true' }), T(f[1]));
+        b.addEventListener('click', function () {
+          var isOn = chosen.indexOf(f[0]) >= 0;
+          var next = OVERLAY_FIELDS.map(function (x) { return x[0]; }).filter(function (id) {
+            return id === f[0] ? !isOn : chosen.indexOf(id) >= 0;
+          });
+          chosen = next;
+          b.classList.toggle('on', !isOn);
+          b.setAttribute('aria-pressed', !isOn ? 'true' : 'false');
+          saveSetting('statsOverlayFields', next.join(','));
+        });
+        return b;
+      }));
+      root.appendChild(srcCard('chart', T('Статистика на экране'), T('по желанию'), 'st-overlay', T('Зрители увидят выбранные показатели поверх стрима. Изменения применяются сразу — источник в {0} трогать не нужно.', [appShort()]), [
+        h('div', { class: 'stats-overlay-preview' }, h('iframe', { src: '/stats/overlay?preview=1', title: T('Предпросмотр экрана статистики') })),
+        howTo(T('Что показывать и как'), h('div', null, checks,
+          h('div', { class: 'form-grid' },
+            settingField(T('Расположение'), 'statsOverlayLayout', { type: 'select', options: [['row', T('В строку')], ['column', T('В столбик')]] }),
+            settingField(T('Стиль'), 'statsOverlayStyle', { type: 'select', options: [['dark', T('Тёмный')], ['light', T('Светлый')], ['clear', T('Без фона')], ['twitch', T('Фиолетовый')]] }),
+            settingField(T('Размер, %'), 'statsOverlayScale', { type: 'number', min: 50, max: 300 })),
+          settingField(T('Подписи под числами'), 'statsOverlayLabels', { type: 'check' }))),
+        su.overlayLoader ? copyField(su.overlayLoader, T('Путь скопирован')) : copyField(su.overlayUrl, T('Адрес скопирован')),
+        howTo(T('Как добавить'), h('div', null,
+          h('ol', null,
+            h('li', { text: isSl ? T('В Streamlabs Desktop в нужной сцене: «+» в «Источниках» → «Веб-источник» (Browser Source). Название: «Статистика».') : T('В OBS в нужной сцене: «+» в «Источниках» → «Браузер». Название: «Статистика».') }),
+            h('li', { text: T('Поставьте галочку «Локальный файл» и выберите файл (путь можно вставить в строку «Имя файла»):') }),
+            h('li', { text: T('Ширина 1920, высота 300 (для столбика — 400 × 800). Нажмите «ОК» и перетащите источник куда удобно.') })),
+          su.overlayLoader ? h('div', { class: 'field', style: 'margin:0' }, h('label', { text: T('Или адрес (URL) — тогда запускайте бота раньше {0}:', [appShort()]) }), copyField(su.overlayUrl, T('Адрес скопирован'))) : null)),
+      ]));
 
-    // 7. Подключение к OBS / Streamlabs
-    root.appendChild(isSl
-      ? srcCard('layers', T('Подключение к Streamlabs Desktop'), T('для битрейта, кадров, действий и моментов'), 'st-ws',
-          T('Битрейт, разрешение, потери кадров, микрофоны, действия со сценами и буфер повтора бот получает из Streamlabs Desktop. На этом компьютере подключение работает автоматически по локальному каналу — токен нужен только при подключении через WebSocket.'), [
-            h('div', { class: 'form-grid' },
-              streamlabsTokenField(su),
-              settingField(T('Порт (0 — авто, обычно 59650)'), 'streamlabsWsPort', { type: 'number', min: 0, max: 65535 })),
-            howTo(T('Как включить (если автоподключение не сработало)'), h('ol', null,
-              h('li', { text: T('Откройте в Streamlabs Desktop: «Настройки» → «Удалённое управление» (Remote Control).') }),
-              h('li', { text: T('Нажмите на QR-код и выберите «Показать подробности» (Show Details).') }),
-              h('li', { text: T('Скопируйте API Token в поле выше и при необходимости укажите порт (по умолчанию 59650).') }))),
-          ])
-      : srcCard('layers', T('Подключение к OBS (WebSocket)'), T('для битрейта, кадров и точного времени'), 'st-ws',
-          T('Битрейт, разрешение, потери кадров и точное время эфира бот берёт прямо из OBS — через встроенный в OBS сервер WebSocket. Бот только читает данные и ничего в OBS не меняет.'), [
-            h('div', { class: 'form-grid' },
-              obsPasswordField(su),
-              settingField(T('Порт (0 — как в OBS)'), 'obsWsPort', { type: 'number', min: 0, max: 65535 })),
-            howTo(T('Как включить'), h('ol', null,
-              h('li', { text: T('В OBS: меню «Сервис» → «Настройки сервера WebSocket».') }),
-              h('li', { text: T('Поставьте галочку «Включить сервер WebSocket» и нажмите «Применить».') }),
-              h('li', { text: su.obs.fileFound ? T('Пароль вводить не нужно — бот прочитает его из настроек OBS сам.') : T('Нажмите «Показать сведения о подключении», скопируйте пароль и вставьте выше.') }))),
-          ]));
+      // 3. Счётчики на экране
+      if (moduleOn('counters')) root.appendChild(srcCard('hash', T('Счётчики на экране'), T('по желанию'), 'st-counter',
+        h('span', null, T('Числа «Смерти», «Победы» и другие. Сами счётчики, их стиль и размер — в разделе '), goLink(T('«Стрим» → «Счётчики»'), 'stream', 'counters'), '.'), [
+          su.counterLoader ? copyField(su.counterLoader, T('Путь скопирован')) : copyField(su.counterUrl, T('Адрес скопирован')),
+          howTo(T('Как добавить'), h('ol', null,
+            h('li', { text: isSl ? T('В Streamlabs Desktop в нужной сцене: «+» в «Источниках» → «Веб-источник» (Browser Source). Название: «Счётчики».') : T('В OBS в нужной сцене: «+» в «Источниках» → «Браузер». Название: «Счётчики».') }),
+            h('li', { text: T('Поставьте галочку «Локальный файл» и выберите файл (путь можно вставить в строку «Имя файла»):') }),
+            h('li', { text: T('Ширина 600, высота 400. Нажмите «ОК» и перетащите источник куда удобно. Счётчики без галочки «на экране» видны только в доке.') }))),
+        ]));
 
-    // Программа для стрима
-    root.appendChild(h('div', { class: 'card', style: 'margin-top:16px' }, h('h2', { text: T('Программа для стрима') }),
-      h('p', { class: 'hint', text: T('Оповещения, статистика, действия со сценами и моменты работают в обеих программах. Выбор влияет на способ подключения, запуск, резервную копию сцен и подсказки.') }),
-      h('div', { class: 'form-grid' },
-        isSl ? settingField(T('Путь к Streamlabs Desktop («Streamlabs OBS.exe» / «Streamlabs Desktop.exe»)'), 'streamlabsExePath', { hint: T('Оставьте пустым — бот сам найдёт программу в Program Files.') })
-          : settingField(T('Путь к OBS (obs64.exe)'), 'obsExePath'),
-        isSl ? settingField(T('Папка настроек Streamlabs (slobs-client)'), 'streamlabsConfigDir')
-          : settingField(T('Папка настроек OBS'), 'obsConfigDir')),
-      settingField(T('Запускать {0} при автозапуске бота', [appShort()]), 'launchObsWithBot', { type: 'check' }),
-      h('div', { class: 'row', style: 'margin-top:12px' },
-        btn('power', T('Запустить {0}', [appShort()]), { onclick: function () { act(post('/api/obs/launch')).then(function (r) { toast(r.already ? T('{0} уже запущен', [appName()]) : T('{0} запускается', [appName()]), 'ok'); }); } }),
-        btn('download', T('Резервная копия сцен {0}', [appShort()]), { onclick: function () { act(post('/api/obs/backup')).then(function (r) { toast(T('Копия сохранена: {0}', [r.dir]), 'ok'); }); } }),
-        btn('folder', T('Папка копий'), { class: 'ghost', onclick: function () { act(post('/api/open-folder', { which: 'backups' })); } }))));
+      // 4. Чат на экране
+      if (moduleOn('multichat')) root.appendChild(chatObsCards(su)[1]);
+    }
+
     renderObsStates();
     startStatsPolling();
   }
@@ -3401,8 +4991,8 @@
         chats.appendChild(h('div', { class: 'field' }, h('label', { text: T('Найдено несколько чатов — выберите, куда присылать итоги:') }), sel));
       });
     };
-    return h('div', { class: 'card' }, h('h2', { text: T('Итоги стрима в Telegram') }),
-      h('p', { class: 'small muted', text: T('После каждого стрима бот пришлёт в Telegram сводку: время эфира, зрители, новые фолловеры и подписки, рейды, кто впервые был в чате, топ наград. Если эфир прервался ненадолго и продолжился, сообщение обновится.') }),
+    return [h('div', { class: 'card' }, h('h2', { text: T('Бот Telegram') }),
+      h('p', { class: 'small muted', text: T('Один бот для итогов стрима и для помощника на телефоне. Токен хранится только на этом компьютере.') }),
       h('ol', { class: 'small' },
         h('li', null, T('В Telegram откройте '), h('a', { href: 'https://t.me/BotFather', target: '_blank', rel: 'noopener noreferrer', text: '@BotFather' }), T(', отправьте /newbot и придумайте имя боту. BotFather пришлёт токен — длинную строку вида 123456789:AAH…')),
         h('li', { text: T('Вставьте токен сюда:') })),
@@ -3414,11 +5004,14 @@
       h('div', { class: 'row' },
         h('button', { text: T('Найти чат'), disabled: !s.telegramToken, onclick: find }),
         h('span', { class: 'small ' + (s.telegramChatId ? 'tg-ok' : 'muted'), text: s.telegramChatId ? '✓ ' + T('Чат выбран: {0}', [s.telegramChatId]) : T('Чат не выбран') })),
-      chats,
-      settingField(T('Присылать итоги после каждого стрима'), 'telegramEnabled', { type: 'check', hint: T('Итоги считаются, пока открыт док OBS (или страница «Стрим»).') }),
-      h('button', { class: 'primary', disabled: !s.telegramToken || !s.telegramChatId, text: T('Отправить проверку'), onclick: function () {
+      chats),
+      h('div', { class: 'card' }, h('h2', { text: T('Итоги стрима в Telegram') }),
+      h('p', { class: 'small muted', text: T('После каждого стрима бот пришлёт в Telegram сводку: время эфира, зрители, новые фолловеры и подписки, рейды, кто впервые был в чате, топ наград. Если эфир прервался ненадолго и продолжился, сообщение обновится.') }),
+      moduleOn('telegram') ? settingField(T('Присылать итоги после каждого стрима'), 'telegramEnabled', { type: 'check', hint: T('Итоги считаются, пока открыт док OBS (или страница «Стрим»).') })
+        : h('div', { class: 'infobox' }, T('Итоги стрима выключены в «Модулях». Токен и чат сохранены.')),
+      moduleOn('telegram') ? h('button', { class: 'primary', disabled: !s.telegramToken || !s.telegramChatId, text: T('Отправить проверку'), onclick: function () {
         act(post('/api/telegram/test')).then(function (r) { toast(r.withSummary ? T('Отправлено: проверка и итоги прошлого стрима') : T('Проверка отправлена — посмотрите в Telegram'), 'ok'); });
-      } }));
+      } }) : null)];
   }
 
   function renderLog() {
@@ -3452,9 +5045,11 @@
     return h('details', { class: 'acc', open: !!open }, h('summary', null, h('span', { class: 'n', text: String(n) }), title, icon('chev', 'chev')), h('div', { class: 'acc-b' }, body));
   }
 
+
   function renderHelp() {
     var root = clear($('page-help'));
     root.appendChild(pageHead(T('Помощь'), T('Пошаговые инструкции. Нажмите на пункт, чтобы раскрыть.')));
+    root.appendChild(h('p', { class: 'hint', style: 'margin:-8px 0 14px' }, setupAgainLink()));
     root.appendChild(helpSection(1, T('Приложение Twitch (один раз)'),
       h('ol', null,
         h('li', null, T('Откройте '), h('a', { href: 'https://dev.twitch.tv/console/apps/create', target: '_blank', rel: 'noopener noreferrer', text: 'dev.twitch.tv/console/apps/create' }), T(' и войдите своим аккаунтом Twitch.')),
@@ -3472,11 +5067,11 @@
         h('li', null, h('b', { text: T('Назначьте файлы. ') }), T('Нажмите на награду, чтобы раскрыть настройки, и выберите «Звук (основной файл)» и при желании «Видео / GIF / картинка». Для ролика на зелёном фоне поставьте галочку «Убрать зелёный фон».')),
         h('li', null, h('b', { text: T('Выберите режим. ') }), T('«С видео» — показывается видео со своим звуком; «Только звук» — играет только звук. Здесь же громкость, длительность (0 — до конца файла), задержка и антиспам.')),
         h('li', null, h('b', { text: T('Включите. ') }), T('Переключатель «Включена» в строке награды.')),
-        h('li', null, h('b', { text: T('Проверьте. ') }), T('Кнопка «Тест» проигрывает оповещение в OBS или Streamlabs без списания баллов. Учтите: во время эфира тест видят и слышат зрители.')),
+        h('li', null, h('b', { text: T('Проверьте. ') }), T('Кнопка «Проверить» проигрывает оповещение в OBS или Streamlabs без списания баллов. Учтите: во время эфира тест видят и слышат зрители.')),
         h('li', null, h('b', { text: T('Значок (по желанию). ') }), T('Twitch не даёт ботам загружать картинки — значок ставится вручную: '), h('a', { href: 'https://dashboard.twitch.tv', target: '_blank', rel: 'noopener noreferrer', text: T('панель автора Twitch') }), T(' → «Награды для зрителей» → «Баллы канала» → «Управление наградами» → награда → «Изображение награды». Нужен PNG 112×112 с прозрачным фоном, не больше ~25 КБ.'))),
       h('div', { class: 'infobox', style: 'margin-top:8px' },
         h('p', { style: 'margin:0 0 6px' }, h('b', { text: T('Награда создана на сайте Twitch, а не в боте? ') }), T('Нажмите «Обновить из Twitch» — бот увидит её и сможет проигрывать. Но менять её из панели и возвращать зрителям баллы при сбое он не сможет: для этого нажмите у неё «Создать свою копию в Twitch…», удалите оригинал на сайте Twitch, затем у копии — «Переименовать…» и «Снять с паузы в Twitch».')),
-        h('p', { style: 'margin:0' }, h('b', { text: T('Временно убрать видео у всех наград ') }), T('(например, на игровой сцене): «Пульт» → плитка «Видео».')))]));
+        h('p', { style: 'margin:0' }, h('b', { text: T('Временно убрать видео у всех наград ') }), T('(например, на игровой сцене): «Эфир» → плитка «Видео».')))]));
     root.appendChild(helpSection(4, T('Мемы и звуки из интернета'), [
       h('ol', null,
         h('li', null, h('b', { text: T('Ключи (один раз). ') }), 'Klipy — ', h('a', { href: 'https://partner.klipy.com', target: '_blank', rel: 'noopener noreferrer', text: 'partner.klipy.com' }), ' → API Keys; Freesound — ',
@@ -3485,13 +5080,13 @@
         h('li', null, h('b', { text: T('Добавьте. ') }), T('«＋ В медиатеку», затем «▶ В {0}» для проверки или «＋ Награда» — бот создаст награду в Twitch с этим файлом.', [appShort()])),
         h('li', null, h('b', { text: T('Запасной звук. ') }), T('Мемы Klipy не скачиваются (правила Klipy) — они загружаются с сервера Klipy во время показа. Выберите награде «Звук (основной файл)»: он сыграет, если Klipy или интернет недоступны.'))),
       h('p', { class: 'small muted', style: 'margin:0', text: T('Звуки Freesound скачиваются и работают без интернета; автора звуков с лицензией CC BY нужно указывать (например, в описании канала) — он записан у файла в «Медиатеке».') })]));
-    root.appendChild(helpSection(5, T('Переход с Sound Alerts (или другого сервиса)'),
+    root.appendChild(helpSection(5, T('Чат-бот, команды, таймеры и автомодерация'),
       h('ol', null,
-        h('li', { text: T('Загрузите звуки/видео в раздел «Медиатека» и назначьте их наградам.') }),
-        h('li', { text: T('Включите «Режим наблюдения» и проверьте во время стрима, что все активации видны в журнале.') }),
-        h('li', { text: T('Скройте (значок глаза) источники Sound Alerts во всех сценах {0}, включите нужные награды в боте и «Активный режим».', [appShort()]) }),
-        h('li', { text: T('По желанию — создайте собственные копии наград (кнопка у награды). Старые награды Sound Alerts удаляйте только после успешной проверки.') }))));
-    root.appendChild(helpSection(6, T('Переход с TriggerFyre'), [
+        h('li', { text: T('Свои команды и таймеры: «Чат» → «Свои команды и таймеры» — добавляйте команды (!тг, !пк…), синонимы, откаты и таймеры, которые срабатывают только в эфире.') }),
+        h('li', { text: T('Отдельный аккаунт бота: «Чат» → «Площадки» → «Аккаунт бота Twitch». Выдайте боту /mod на канале — тогда ответы и автомодерация пойдут от его имени.') }),
+        h('li', { text: T('Автомодерация: «Чат» → «Модерация» — чёрный список запрещённых слов, фильтр ссылок с !permit, КАПС, смайлики и повторы. Встроенная проверка фразы помогает сразу протестировать правила.') }),
+        h('li', { text: T('Перевод чата: включается в «Чат» → «Площадки» и работает локально без интернета; переводы видны в доке и на телефоне, а публикация в общий чат Twitch включается отдельно.') }))));
+      root.appendChild(helpSection(6, T('Переход с TriggerFyre'), [
       h('p', { class: 'muted', style: 'margin-top:0' }, T('Полная инструкция с таблицей настроек: '),
         h('a', { href: 'https://github.com/darkspiteman/twitch-points-alert-bot/blob/main/docs/MIGRATION-TRIGGERFYRE.md', target: '_blank', rel: 'noopener noreferrer', text: T('docs/MIGRATION-TRIGGERFYRE.md на GitHub') }),
         T(' (этот же файл есть в папке программы: docs\\MIGRATION-TRIGGERFYRE.md).')),
@@ -3500,17 +5095,23 @@
         h('li', null, h('b', { text: T('Перепишите триггеры. ') }), T('В TriggerFyre для каждого триггера запишите Reward name, файл, громкость, длительность, задержку и кулдаун (удобно сделать скриншоты).')),
         h('li', null, h('b', { text: T('Сохраните файлы. ') }), T('Возьмите исходные картинки, видео и звуки или сохраните их со страницы TriggerFyre (правой кнопкой → «Сохранить как…»).')),
         h('li', null, h('b', { text: T('Загрузите и привяжите. ') }), T('«Медиатека» → перетащите файлы. «Награды» → «Обновить из Twitch»: награды TriggerFyre появятся с меткой «Другое приложение» — это нормально. Назначьте файлы, громкость, длительность, задержку, антиспам и включите переключатель «Включена».')),
-        h('li', null, h('b', { text: T('Положение и размер. ') }), T('«Настройки» → «Оповещения» → «Вид оповещений» — они общие для всех наград.')),
+        h('li', null, h('b', { text: T('Положение и размер. ') }), T('«Оповещения» → «Экран и громкость» — они общие для всех наград.')),
         h('li', null, h('b', { text: T('Проверьте. ') }), T('Вне эфира нажмите «Тест» у каждой награды. Проведите один стрим в режиме наблюдения и убедитесь, что все активации есть в «Журнал» → «Активации наград».')),
         h('li', null, h('b', { text: T('Переключитесь. ') }), T('В {0} скройте (значок глаза) источник TriggerFyre во всех сценах, затем в боте включите плитку «Режим» на Пульте. Откат: снова выключить «Режим» и показать источник TriggerFyre.', [appShort()])),
-        h('li', null, h('b', { text: T('Отключите TriggerFyre ') }), T('(после 2–3 удачных стримов): удалите его источник из OBS и отключите доступ в twitch.tv → «Настройки» → «Подключения».'))),
+        h('li', null, h('b', { text: T('Отключите TriggerFyre ') }), T('(после 2–3 удачных стримов): удалите его источник из {0} и отключите доступ в twitch.tv → «Настройки» → «Подключения».', [appShort()]))),
       h('div', { class: 'infobox', style: 'margin-top:8px' },
         h('p', { style: 'margin:0' }, h('b', { text: T('Чего нет в боте: ') }), T('случайного выбора файла и «% шанса», лимита срабатываний, своего положения для каждой награды.')))]));
+    root.appendChild(helpSection(7, T('Студия (OBS Studio и Streamlabs Desktop)'), [
+      h('p', { style: 'margin-top:0' }, T('В разделе '), goLink(T('«Стрим» → «Студия»'), 'stream', 'now'), T(' собраны превью (или подсказка по виртуальной камере для Streamlabs), сцены, источники, микшер активной сцены, кнопки эфира/записи/повтора, очередь оповещений, мультичат, лента событий и виджет пульта (счётчики, действия, итоги прошлого стрима).')),
+      h('p', { class: 'small muted', style: 'margin:0' }, T('Блоки можно переставлять и менять по размеру — нажмите значок замка в шапке Студии, чтобы разблокировать раскладку. В Streamlabs Desktop живое превью недоступно через API программы, поэтому используйте «Виртуальную веб-камеру» Streamlabs (60 к/с).'))]));
+    root.appendChild(helpSection(8, T('События Twitch, чат-бот и выбор мема'), [
+      h('ul', { class: 'small' },
+        h('li', null, h('b', { text: T('События Twitch: ') }), T('фолловеры, подписки, подарки, рейды и битсы — в разделе '), goLink(T('«Оповещения» → «События Twitch»'), 'alerts', 'events'), T('. Доступны стили «Неон» и «Чистый текст», короткие звуковые джинглы и повтор любого события во вкладке «Канал Twitch».')),
+        h('li', null, h('b', { text: T('Чат-бот и модерация: ') }), T('свои команды, таймеры, фильтры спама/ссылок/слов, отдельный аккаунт бота и объявление о начале стрима — в разделе '), goLink(T('«Чат»'), 'chat', 'bot'), T('.')),
+        h('li', null, h('b', { text: T('Выбор мема зрителями: ') }), T('создайте награду кнопкой «＋ Выбор мема» в разделе '), goLink(T('«Оповещения» → «Награды»'), 'alerts', 'rewards'), T(' и отметьте файлы кнопкой «В каталог» в «Медиатеке». Зрители смогут выбирать по номеру #N, названию или поиску на Klipy; список номеров подскажет команда !мемы.')))]));
   }
 
-  var R = null;                                   // ответ GET /api/remote
-  var ownerLink = null;
-  var remoteBusy = false;
+
   function loadRemote() {
     return api('GET', '/api/remote').then(function (r) { R = r; if (page === 'remote') renderRemote(); }, function (e) { toast(e.message, 'bad'); });
   }
@@ -3655,6 +5256,91 @@
   }
 
   // ---------------- старт ----------------
+  renderStatic();
+  go();
+  connectWs();
+  setInterval(function () { if (S && page === 'pult') renderPultTop(); }, 5000);
+
+  // ---------------- быстрый поиск Ctrl+K (3.0.0) ----------------
+  function cmdkItems() {
+    return [
+      { label: T('Студия — сцены, микшер, очередь и чат'), path: T('Стрим → Студия'), page: 'stream', tab: 'now' },
+      { label: T('Эфир — кнопки и очередь'), path: T('Эфир'), page: 'pult' },
+      { label: T('История стримов и графики'), path: T('Стрим → История'), page: 'stream', tab: 'history' },
+      { label: T('Канал Twitch — подписчики и фолловеры'), path: T('Стрим → Канал Twitch'), page: 'stream', tab: 'channel' },
+      { label: T('Награды за баллы канала'), path: T('Оповещения → Награды'), page: 'alerts', tab: 'rewards' },
+      { label: T('События Twitch (фоллоу, саб, рейд, битсы)'), path: T('Оповещения → События Twitch'), page: 'alerts', tab: 'events' },
+      { label: T('Озвучка сообщений'), path: T('Оповещения → Озвучка'), page: 'alerts', tab: 'voice' },
+      { label: T('Положение оповещений 3×3 и громкость'), path: T('Оповещения → Экран и громкость'), page: 'alerts', tab: 'screen' },
+      { label: T('Медиатека'), path: T('Контент'), page: 'media' },
+      { label: T('Действия в OBS / Streamlabs'), path: T('Контент'), page: 'actions' },
+      { label: T('Моменты и Shorts'), path: T('Контент'), page: 'moments' },
+      { label: T('Чат-бот: команды и таймеры'), path: T('Чат → Команды и таймеры'), page: 'chat', tab: 'bot' },
+      { label: T('Автомодерация чата'), path: T('Чат → Модерация'), page: 'chat', tab: 'mod' },
+      { label: T('Пульт с телефона'), path: T('Контент'), page: 'remote' },
+      { label: T('Модули'), path: T('Система'), page: 'modules' },
+      { label: T('OBS / Streamlabs'), path: T('Подключения'), page: 'obs' },
+      { label: T('Внешний вид, палитры и анимации'), path: T('Настройки → Основное'), page: 'settings', tab: 'main' },
+      { label: T('Палитра: Неон OLED'), path: T('Тема'), action: function () { saveSetting('panelTheme', 'neon').then(function () { applyPalette(); render(); }); } },
+      { label: T('Палитра: Аметист'), path: T('Тема'), action: function () { saveSetting('panelTheme', 'amethyst').then(function () { applyPalette(); render(); }); } },
+      { label: T('Палитра: Полночь'), path: T('Тема'), action: function () { saveSetting('panelTheme', 'midnight').then(function () { applyPalette(); render(); }); } },
+      { label: T('Палитра: Графит'), path: T('Тема'), action: function () { saveSetting('panelTheme', 'graphite').then(function () { applyPalette(); render(); }); } },
+    ];
+  }
+  function closeCmdk() {
+    var m = $('cmdk-modal');
+    if (!m) return;
+    m.hidden = true;
+    clear(m);
+  }
+  function openCmdk() {
+    var m = $('cmdk-modal');
+    if (!m) return;
+    clear(m);
+    var res = h('div', { class: 'cmdk-results' });
+    var inp = h('input', { type: 'text', placeholder: T('Найти раздел, вкладку или палитру…'), 'aria-label': T('Поиск') });
+    var draw = function () {
+      clear(res);
+      var q = inp.value.trim().toLowerCase();
+      var list = cmdkItems().filter(function (it) { return !q || (it.label + ' ' + it.path).toLowerCase().indexOf(q) >= 0; });
+      if (!list.length) { res.appendChild(h('div', { class: 'small muted', style: 'padding:12px', text: T('Ничего не найдено') })); return; }
+      list.forEach(function (it, i) {
+        res.appendChild(h('button', {
+          class: 'cmdk-item' + (i === 0 ? ' active' : ''),
+          onclick: function () { closeCmdk(); if (it.action) it.action(); else goTo(it.page, it.tab); },
+        }, icon('search'), h('span', { text: it.label }), h('span', { class: 'path', text: it.path })));
+      });
+    };
+    inp.addEventListener('input', draw);
+    inp.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') closeCmdk();
+      else if (e.key === 'Enter') { var first = res.querySelector('.cmdk-item'); if (first) first.click(); }
+    });
+    m.onclick = function (e) { if (e.target === m) closeCmdk(); };
+    m.appendChild(h('div', { class: 'cmdk-box', role: 'dialog', 'aria-modal': 'true' },
+      h('div', { class: 'cmdk-input-wrap' }, icon('search'), inp, h('span', { class: 'kbd', text: 'Esc' })),
+      res));
+    m.hidden = false;
+    draw();
+    setTimeout(function () { inp.focus(); }, 20);
+  }
+
+  // ---------------- старт ----------------
+  var btnCollapse = $('btn-collapse');
+  if (btnCollapse) btnCollapse.addEventListener('click', function () {
+    var lay = $('app-layout');
+    if (lay) applySidebarCollapsed(!lay.classList.contains('collapsed'));
+  });
+  var sideLivePill = $('side-live-pill');
+  if (sideLivePill) sideLivePill.addEventListener('click', function () { goTo('stream', 'now'); });
+  var btnCmdk = $('btn-cmdk');
+  if (btnCmdk) btnCmdk.addEventListener('click', openCmdk);
+  document.addEventListener('keydown', function (e) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openCmdk(); }
+    else if (e.key === 'Escape' && $('cmdk-modal') && !$('cmdk-modal').hidden) closeCmdk();
+  });
+  window.addEventListener('resize', function () { moveTabInk(); });
+
   renderStatic();
   go();
   connectWs();

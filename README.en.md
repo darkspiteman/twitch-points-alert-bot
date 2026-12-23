@@ -8,7 +8,15 @@ in your streaming app. No cloud services, no paid hosting.
 
 ---
 
-## Highlights, shorts and OBS actions
+## New in 3.0.0
+
+- **Built-in Studio (`Stream → Studio`)** — works with both **OBS Studio** and **Streamlabs Desktop**: scene and source switching, active-scene audio mixer, stream/record/replay controls, Twitch markers, alert queue, multi-chat, event feed, and deck widget (counters, actions, last stream summary). All 7 blocks are draggable and resizable. Streamlabs Desktop supports live preview via **Virtual Webcam (60 fps)**.
+- **Redesigned panel & Modules** — 4 palettes (including **Neon OLED**), width and motion settings, collapsible sidebar, **`Ctrl+K`** quick search, local SVG charts in stream history, unified pill toggle switches instead of checkboxes, and a **Modules** page (9 toggleable modules).
+- **Smart chat & chat bot** — 7TV / BTTV / FFZ emotes and emote picker, font size controls, viewer dossier with notes and 1-click Twitch moderation, hover auto-pause, `@mention` and keyword highlights with sound, separate bot account, stream-online announcements, custom commands, timers, full auto-moderation, and the **Neon** on-screen chat style.
+- **Twitch Events & Twitch Channel hub** — follow, sub, resub, gift, raid, and bits alerts in **Neon** and **Clean text** styles with Web Audio jingles; **Twitch Channel** tab with stream status, sub breakdown donut, subscriber/follower lists, persistent event history, and a **Replay** button.
+- **Viewer meme picker** — “＋ Meme picker” button in Rewards, “In catalog” toggle in Media, selection by `#N`, name, or Klipy search, `!memes` command, safety filter, optional manual review, and automatic point refunds on misses.
+
+## Highlights, shorts and OBS / Streamlabs actions
 
 Enable and start Replay Buffer in OBS Studio. Use **Moment!** in the dock or remote to capture the last seconds. OBS controls replay length and quality. In **Moments**, choose the clip range and portrait layout, preview it and export an MP4 with FFmpeg. Use **Actions** to group scene, source and audio changes. Try an action before assigning it to a Twitch reward.
 

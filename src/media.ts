@@ -132,12 +132,13 @@ export class MediaLibrary {
    * Онлайн-медиа (Klipy): файл не копируется на диск — по правилам сервиса он загружается
    * с его сервера в момент показа. В базе хранится только идентификатор.
    */
-  addRemote(opts: { name: string; kind: MediaRow['kind']; mime: string; remoteRef: string; attribution: string; sourceUrl: string; source: 'klipy' }): MediaRow {
+  addRemote(opts: { name: string; kind: MediaRow['kind']; mime: string; remoteRef: string; attribution: string; sourceUrl: string; source: 'klipy'; previewUrl?: string }): MediaRow {
     const id = crypto.randomUUID();
     const row: MediaRow = {
       id, name: sanitizeDisplayName(opts.name).slice(0, 120), file_name: `remote:${id}`, kind: opts.kind, mime: opts.mime, size: 0, duration_ms: 0,
       status: 'ok', status_msg: '', created_at: Date.now(), source: opts.source, remote_ref: opts.remoteRef,
       attribution: opts.attribution.slice(0, 300), source_url: opts.sourceUrl.slice(0, 500),
+      in_catalog: 0, preview_url: (opts.previewUrl ?? '').slice(0, 300),
     };
     this.db.insertMedia(row);
     return row;

@@ -188,7 +188,7 @@ export class RemoteLan {
     try {
       const host = this.hostOf(req);
       if (!host) throw new HttpError(403, 'Доступ запрещён: неверный заголовок Host');
-      res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' https://static-cdn.jtvnw.net https://files.kick.com/emotes/ https://images.live.vkvideo.ru/smile/; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+      res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' https://static-cdn.jtvnw.net https://cdn.7tv.app/emote/ https://cdn.betterttv.net/emote/ https://cdn.frankerfacez.com/emote/ https://files.kick.com/emotes/ https://images.live.vkvideo.ru/smile/; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
       res.setHeader('Referrer-Policy', 'no-referrer');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       const method = req.method ?? 'GET';
@@ -249,11 +249,13 @@ export class RemoteLan {
       const { current, items, paused } = a.queue.snapshot();
       a.stats.touchPhone();
       const { obs, viewers, chatters, sessionStart } = a.stats.view();
+      const s = a.db?.getSettings?.();
       reply(res, 200, {
-        lang: a.lang, paused, count: a.queue.length, actions,
+        lang: a.lang, paused, count: a.queue.length, actions: s?.modules?.actions === false ? [] : actions,
+        ...(s?.modules ? { modules: s.modules } : {}),
         current: current ? { title: current.rewardTitle, user: current.userName } : null,
         next: items.slice(0, 5).map(item => ({ title: item.rewardTitle, user: item.userName })),
-        stream: { live: a.stats.isLive(), sessionStart, viewers, chatters, bitrateKbps: obs.bitrateKbps,
+        stream: { live: a.stats.isLive(), ...(sessionStart !== undefined ? { sessionStart } : {}), viewers, chatters, bitrateKbps: obs.bitrateKbps,
           droppedPct: obs.droppedPct, health: obs.health },
       });
       return;

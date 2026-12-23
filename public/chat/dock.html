@@ -10,20 +10,71 @@
 <header>
   <span class="pf" id="pf-twitch"></span>
   <span class="pf" id="pf-youtube"></span>
+  <span class="emote-badge" id="emote-badge" hidden></span>
+  <button type="button" class="pause-toggle" id="hover-pause-btn" aria-pressed="true" hidden></button>
+  <div class="font-ctl" id="font-ctl" role="group">
+    <button type="button" class="font-btn" id="font-dec">A−</button>
+    <button type="button" class="font-val" id="font-val">14</button>
+    <button type="button" class="font-btn" id="font-inc">A+</button>
+  </div>
   <span class="screen" id="screen" hidden></span>
 </header>
 <div id="conn" class="note" hidden></div>
 <div id="notes"></div>
-<main id="list" aria-live="polite"></main>
+<div id="pinned" class="pinned" hidden>
+  <span class="pinned-tag" id="pinned-tag"></span>
+  <div class="pinned-body" id="pinned-body"></div>
+  <button type="button" class="pinned-close" id="unpin">✕</button>
+</div>
+<main id="list" aria-live="off"></main>
 <button type="button" id="more" class="more" hidden></button>
+<div id="emote-picker" class="emote-picker" role="dialog" hidden>
+  <div class="ep-head">
+    <input type="search" id="ep-search" class="ep-search" maxlength="60" autocomplete="off">
+    <button type="button" id="ep-refresh" class="ep-icon-btn">↻</button>
+    <button type="button" id="ep-close" class="ep-icon-btn">✕</button>
+  </div>
+  <div class="ep-tabs" id="ep-tabs" role="tablist"></div>
+  <div class="ep-body" id="ep-body"></div>
+</div>
 <div class="composer">
   <div class="targets" id="targets"></div>
   <div class="row">
     <input type="text" id="text" maxlength="500" autocomplete="off">
+    <button type="button" id="emote-btn" class="emote-btn" aria-expanded="false" aria-haspopup="dialog">😀</button>
     <button type="button" id="translate"></button>
     <button type="button" id="send" class="send"></button>
   </div>
-  <div class="result" id="result"></div>
+  <div class="result" id="result" role="status" aria-live="polite"></div>
+</div>
+<div id="drawer-bg" class="drawer-bg" hidden>
+  <section class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="d-name">
+    <div class="d-head">
+      <div class="d-av" id="d-av"></div>
+      <div class="d-title">
+        <div class="d-name-row">
+          <span class="d-name" id="d-name"></span>
+          <a class="d-profile" id="d-profile" target="_blank" rel="noopener noreferrer" hidden></a>
+        </div>
+        <div class="d-meta" id="d-meta"></div>
+      </div>
+      <button type="button" class="d-close" id="d-close">✕</button>
+    </div>
+    <div class="d-stats" id="d-stats"></div>
+    <div class="d-sec" id="d-mod-sec" hidden>
+      <div class="d-sec-lbl" id="d-mod-lbl"></div>
+      <div class="d-mod-bar" id="d-mod-bar"></div>
+    </div>
+    <div class="d-sec">
+      <div class="d-sec-lbl" id="d-note-lbl"></div>
+      <textarea class="d-note" id="d-note" maxlength="600" rows="2"></textarea>
+      <div class="d-note-status" id="d-note-status"></div>
+    </div>
+    <div class="d-sec">
+      <div class="d-sec-lbl" id="d-hist-lbl"></div>
+      <div class="d-hist" id="d-hist"></div>
+    </div>
+  </section>
 </div>
 <script src="/chat/chat.js"></script>
 <script src="/chat/dock.js"></script>

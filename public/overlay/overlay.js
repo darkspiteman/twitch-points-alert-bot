@@ -176,13 +176,49 @@
     return canvas;
   }
 
+
+  // 3.0.0: встроенные лёгкие Web Audio джинглы для событий Twitch (без внешних файлов).
+  function playAlertJingle(kind, volume) {
+    if (!audioUnlocked) return;
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    try {
+      var ctx = new AC();
+      var now = ctx.currentTime;
+      var vol = Math.max(0.02, Math.min(0.45, (Number(volume) || 0.7) * 0.22));
+      var presets = {
+        follow: [{ f: 523.25, t: 0, d: 0.12 }, { f: 659.25, t: 0.10, d: 0.14 }, { f: 783.99, t: 0.20, d: 0.26 }],
+        sub: [{ f: 523.25, t: 0, d: 0.12 }, { f: 659.25, t: 0.10, d: 0.12 }, { f: 783.99, t: 0.20, d: 0.14 }, { f: 1046.5, t: 0.32, d: 0.36 }],
+        resub: [{ f: 440, t: 0, d: 0.11 }, { f: 554.37, t: 0.10, d: 0.11 }, { f: 659.25, t: 0.20, d: 0.14 }, { f: 880, t: 0.32, d: 0.34 }],
+        gift: [{ f: 587.33, t: 0, d: 0.09 }, { f: 739.99, t: 0.08, d: 0.09 }, { f: 880, t: 0.16, d: 0.10 }, { f: 1174.66, t: 0.24, d: 0.32 }],
+        raid: [{ f: 220, t: 0, d: 0.16, type: 'sawtooth' }, { f: 293.66, t: 0.14, d: 0.16, type: 'sawtooth' }, { f: 440, t: 0.28, d: 0.42, type: 'triangle' }],
+        cheer: [{ f: 659.25, t: 0, d: 0.08 }, { f: 987.77, t: 0.08, d: 0.10 }, { f: 1318.5, t: 0.16, d: 0.28 }],
+      };
+      var notes = presets[kind] || presets.follow;
+      notes.forEach(function (n) {
+        var o = ctx.createOscillator();
+        var g = ctx.createGain();
+        o.type = n.type || 'triangle';
+        o.frequency.setValueAtTime(n.f, now + n.t);
+        g.gain.setValueAtTime(0.0001, now + n.t);
+        g.gain.exponentialRampToValueAtTime(vol, now + n.t + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + n.t + n.d);
+        o.connect(g); g.connect(ctx.destination);
+        o.start(now + n.t); o.stop(now + n.t + n.d + 0.02);
+      });
+      setTimeout(function () { try { ctx.close(); } catch (e) {} }, 1500);
+    } catch (e) {}
+  }
+
   function play(item) {
     if (current) finish(current, null, true);
     var state = { id: item.id, root: null, media: [], timers: [], done: false, waiting: 0 };
     current = state;
 
+    var meta = item.alertMeta || null;
     var root = document.createElement('div');
-    root.className = 'alert';
+    root.className = 'alert' + (meta ? ' alert-event alert-style-' + (meta.style === 'clean' ? 'clean' : 'neon') : '');
+    if (meta && meta.color) root.style.setProperty('--ev-color', meta.color);
     state.root = root;
 
     var fail = function (text) {
@@ -259,7 +295,39 @@
       state.media.push(a);
       state.waiting++;
     }
-    if (item.caption) {
+    if (meta) {
+      var card = document.createElement('div');
+      card.className = 'event-card';
+      if (meta.tag) {
+        var tagEl = document.createElement('div');
+        tagEl.className = 'event-tag';
+        tagEl.textContent = meta.tag;
+        card.appendChild(tagEl);
+      }
+      var line = document.createElement('div');
+      line.className = 'event-line';
+      if (meta.user) {
+        var uEl = document.createElement('span');
+        uEl.className = 'event-user';
+        uEl.textContent = meta.user;
+        line.appendChild(uEl);
+        if (meta.body) line.appendChild(document.createTextNode(' '));
+      }
+      if (meta.body) {
+        var bEl = document.createElement('span');
+        bEl.className = 'event-body';
+        bEl.textContent = meta.body;
+        line.appendChild(bEl);
+      }
+      card.appendChild(line);
+      if (meta.message) {
+        var mEl = document.createElement('div');
+        mEl.className = 'event-msg';
+        mEl.textContent = '«' + meta.message + '»';
+        card.appendChild(mEl);
+      }
+      root.appendChild(card);
+    } else if (item.caption) {
       var cap = document.createElement('div');
       cap.className = 'caption';
       cap.textContent = item.caption; // только textContent — защита от XSS
@@ -270,6 +338,8 @@
     // Анимация появления.
     void root.offsetWidth; // принудительный reflow, чтобы сработал CSS-переход
     setTimeout(function () { root.classList.add('show'); }, 20);
+
+    if (meta && meta.jingle && !item.audio) playAlertJingle(meta.jingle, item.volume);
 
     var started = false;
     state.media.forEach(function (m) {
@@ -284,7 +354,11 @@
 
     // Фиксированная длительность (для картинок/GIF или если задана в настройках награды).
     var hasSound = state.media.length > 0;
-    if (item.tts && !hasSound) startTts(); // картинка (или ничего) + озвучка: картинка видна, пока читается текст
+    if (meta && item.tts && !item.audio) {
+      state.timers.push(setTimeout(startTts, meta.jingle ? 750 : 250));
+      if (item.durationMs > 0) state.timers.push(setTimeout(mainDone, item.durationMs));
+      else state.timers.push(setTimeout(mainDone, 5000));
+    } else if (item.tts && !hasSound) startTts(); // картинка (или ничего) + озвучка: картинка видна, пока читается текст
     else if (item.durationMs > 0) state.timers.push(setTimeout(mainDone, item.durationMs));
     else if (!hasSound) state.timers.push(setTimeout(mainDone, 5000));
     // Жёсткий предел длительности (озвучка — сверх него).

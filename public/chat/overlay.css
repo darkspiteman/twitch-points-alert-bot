@@ -1,32 +1,153 @@
-/* Общий чат на экране стрима (2.1.0). Фон прозрачный; сообщения прижаты к низу источника. */
 @font-face { font-family: "Inter"; font-style: normal; font-weight: 400 700; font-display: swap; src: url(/panel/fonts/inter-cyrillic.woff2) format("woff2"); unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
 @font-face { font-family: "Inter"; font-style: normal; font-weight: 400 700; font-display: swap; src: url(/panel/fonts/inter-latin.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
-/* color-scheme как у панели: иначе предпросмотр в панели (iframe) получает непрозрачный белый фон. */
-:root { --scale: 1; --twitch: #A970FF; --youtube: #FF4E45; color-scheme: dark; }
+:root { --scale: 1; color-scheme: dark; }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
-body { font: 600 calc(18px * var(--scale))/1.4 "Inter", "Segoe UI", system-ui, sans-serif; }
-.list { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; justify-content: flex-end; gap: calc(6px * var(--scale)); padding: calc(10px * var(--scale)); max-height: 100%; overflow: hidden; }
-.msg { align-self: flex-start; max-width: 100%; padding: calc(6px * var(--scale)) calc(11px * var(--scale)); border-radius: calc(10px * var(--scale)); overflow-wrap: anywhere; animation: in .25s ease-out; transition: opacity .6s, transform .6s; }
-.msg.out { opacity: 0; transform: translateX(-12px); }
-@keyframes in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-.dark .msg { background: rgba(14, 12, 22, .78); color: #F2F0FA; }
-.light .msg { background: rgba(255, 255, 255, .9); color: #17151F; }
-.clear .msg { background: none; color: #fff; padding-left: 0; text-shadow: 0 1px 3px rgba(0, 0, 0, .95), 0 0 2px rgba(0, 0, 0, .9); }
-.msg .pi { display: inline-flex; vertical-align: calc(-3px * var(--scale)); margin-right: calc(6px * var(--scale)); }
-.msg .pi .ic { width: calc(18px * var(--scale)); height: calc(18px * var(--scale)); }
-.p-twitch .pi { color: var(--twitch); }
-.p-youtube .pi { color: var(--youtube); }
-.p-kick .pi { color: #53fc18; }
-.p-vk .pi { color: #429bff; }
-.light .p-kick .pi { color: #278200; }
-.light .p-vk .pi { color: #006bd6; }
-.light .p-twitch .pi { color: #772CE8; }
-.light .p-youtube .pi { color: #E00; }
-.nick { font-weight: 700; }
-.nick::after { content: ":"; margin-right: calc(5px * var(--scale)); opacity: .7; color: currentColor; }
-.light .nick { filter: brightness(.7); }
-.txt { font-weight: 500; }
-.amount { display: inline-block; margin-right: calc(6px * var(--scale)); padding: 0 calc(6px * var(--scale)); border-radius: calc(4px * var(--scale)); background: #FFB547; color: #1a1300; font-weight: 700; }
-.k-event .txt { font-style: italic; opacity: .85; }
-.emote { height: calc(28px * var(--scale)); vertical-align: middle; margin: calc(-4px * var(--scale)) 1px; }
+html, body { height: 100%; margin: 0; overflow: hidden; background: transparent; }
+body { font: 500 calc(18px * var(--scale))/1.4 Inter, "Segoe UI", sans-serif; }
+.list {
+  --card: rgba(18, 19, 27, .93);
+  --line: rgba(197, 200, 220, .22);
+  --ink: #f5f4fa;
+  --meta: #c6ccdd;
+  --host: #f5a1dd;
+  --mod: #76ddce;
+  --vip: #cab0ff;
+  --gold: #ffc83d;
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  width: 100%;
+  height: 100%;
+  gap: .34em;
+  padding: .45em;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 36px);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 36px);
+}
+.msg {
+  position: relative;
+  flex: none;
+  min-width: 0;
+  padding: .38em .7em .44em;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  border-inline-start: .16em solid var(--rail, var(--line));
+  border-radius: .48em;
+  color: var(--ink);
+  background: var(--card);
+  animation: chat-in .18s ease-out;
+  transition: opacity .24s ease-in, transform .24s ease-in;
+}
+.msg.out { opacity: 0; transform: translateX(-.35em); }
+@keyframes chat-in { from { opacity: 0; transform: translateY(.35em); } }
+@media (prefers-reduced-motion: reduce) {
+  .msg, .msg.out { animation: none; transition: none; transform: none; }
+}
+.msg-head { display: flex; flex-wrap: wrap; align-items: center; gap: .2em .42em; margin-bottom: .12em; }
+.nick { font-weight: 700; font-size: .92em; line-height: 1.2; color: var(--ink); color: color-mix(in srgb, var(--nick) 57%, white); }
+.txt { display: block; white-space: pre-wrap; }
+.pi { display: inline-flex; color: var(--meta); }
+.pi .ic { width: .95em; height: .95em; }
+.p-twitch .pi { color: #c4a0ff; }
+.p-youtube .pi { color: #ff908a; }
+.p-kick .pi { color: #8ddd66; }
+.p-vk .pi { color: #8fc1fc; }
+
+.msg[data-role="vip"] { --rail: var(--vip); }
+.msg[data-role="moderator"] { --rail: var(--mod); }
+.msg[data-role="broadcaster"] { --rail: var(--host); }
+.bd, .event-tag, .amount {
+  display: inline-flex;
+  align-items: center;
+  font-size: .62em;
+  font-weight: 700;
+  letter-spacing: .06em;
+  line-height: 1.4;
+  text-transform: uppercase;
+}
+.bd {
+  padding: 0 .45em;
+  border: 1px solid currentColor;
+  border-radius: .32em;
+  color: var(--meta);
+}
+.bd-broadcaster { color: var(--host); }
+.bd-moderator { color: var(--mod); }
+.bd-vip { color: var(--vip); }
+.event-tag { color: var(--mod); gap: .4em; margin-inline-start: auto; }
+.event-tag::before { content: ''; width: .56em; height: .56em; transform: rotate(45deg); background: currentColor; }
+.amount {
+  margin-inline-start: auto;
+  padding: .04em .55em;
+  border-radius: .3em;
+  color: #1b0630;
+  background: var(--gold);
+  font-size: .7em;
+  text-shadow: none;
+}
+.msg.k-paid {
+  --rail: var(--gold);
+  border-color: color-mix(in srgb, var(--gold) 64%, transparent);
+  border-inline-start-color: var(--rail);
+  background: linear-gradient(100deg, #ffc83d1c, transparent 75%), var(--card);
+}
+.msg.k-event { --rail: var(--mod); border-block-start-style: dashed; }
+.emote { max-width: 100%; height: 1.5em; vertical-align: -.35em; }
+
+.light {
+  --card: rgba(255, 255, 255, .95);
+  --ink: #181826;
+  --line: rgba(38, 35, 54, .24);
+  --meta: #59566c;
+  --host: #93256b;
+  --mod: #06665c;
+  --vip: #684096;
+}
+.light .nick { color: color-mix(in srgb, var(--nick) 40%, #171022); }
+.light .pi { color: #474458; }
+.clear { --card: transparent; --line: transparent; }
+.clear .msg { padding-inline: .5em; text-shadow: -1px 0 1px #0f0a1a, 1px 0 1px #0f0a1a, 0 1px 2px #0f0a1a, 0 0 4px #0f0a1a; }
+.clear .bd, .clear .event-tag { padding-inline: .45em; background: #0f0a1ae6; border-radius: .25em; }
+.clear .k-paid { --card: rgba(22, 18, 28, .85); }
+
+.neon {
+  --card: linear-gradient(106deg, #1b0630ed, #0f0a1af2 85%);
+  --line: #8b2fc980;
+  --ink: #f6d9fa;
+  --meta: #b98ad0;
+  --host: #ff3dd0;
+  --mod: #2ee6d6;
+  --vip: #f6d9fa;
+}
+.neon .msg { border-radius: .16em .7em .26em .16em; }
+.neon .nick { color: color-mix(in srgb, var(--nick) 68%, white); }
+.neon .pi { color: var(--mod); }
+.neon .p-youtube .pi { color: var(--host); }
+.neon .bd { background: #0f0a1a; }
+.neon [data-role="broadcaster"] .nick { color: var(--host); }
+.neon [data-role="moderator"] .nick { color: var(--mod); }
+.neon .bd-broadcaster { color: #1b0630; background: var(--host); border-color: var(--host); }
+.neon .bd-vip { color: var(--ink); border-color: #8b2fc9; background: #4a1478; }
+.neon [data-role="broadcaster"]:not(.k-paid):not(.k-event)::after {
+  content: '';
+  position: absolute;
+  inset: .48em .73em auto auto;
+  width: .22em;
+  height: .55em;
+  transform: skew(-23deg);
+  background: var(--host);
+  box-shadow: .36em 0 #8b2fc9;
+}
+.neon [data-role="broadcaster"] .msg-head { padding-inline-end: 1.1em; }
+.neon .k-event { background: linear-gradient(100deg, #2ee6d614, transparent 70%), var(--card); }
+
+/* В отдельном окне показываем границы источника. В OBS и в iframe фон прозрачен. */
+.demo-window { display: grid; place-items: center; background: #0f0a1a; }
+.demo-window .list {
+  position: relative;
+  width: min(500px, 100vw);
+  height: min(920px, 100vh);
+  background: repeating-conic-gradient(#292332 0 25%, #241e2e 0 50%) 0 0 / 24px 24px;
+}

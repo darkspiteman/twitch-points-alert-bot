@@ -39,6 +39,7 @@ export interface Paths {
   dataDir: string;
   dbFile: string;
   tokenFile: string;
+  botTokenFile: string;
   mediaDir: string;
   logDir: string;
   lockFile: string;
@@ -51,6 +52,7 @@ export function makePaths(dataDir = resolveDataDir()): Paths {
     dataDir,
     dbFile: path.join(dataDir, 'bot.sqlite'),
     tokenFile: path.join(dataDir, 'tokens.dpapi'),
+    botTokenFile: path.join(dataDir, 'bot-tokens.dpapi'),
     mediaDir: path.join(dataDir, 'media'),
     logDir: path.join(dataDir, 'logs'),
     lockFile: path.join(dataDir, 'bot.lock'),
@@ -59,6 +61,26 @@ export function makePaths(dataDir = resolveDataDir()): Paths {
   };
   for (const d of [p.dataDir, p.mediaDir, p.logDir, p.backupDir]) fs.mkdirSync(d, { recursive: true });
   return p;
+}
+
+/** 3.0.0: отключаемые модули публичной версии (награды/оповещения — ядро, всегда работают). */
+export const MODULE_KEYS = ['tts', 'moments', 'actions', 'multichat', 'chatBot', 'streamAlerts', 'phone', 'counters', 'telegram'] as const;
+export type ModuleKey = typeof MODULE_KEYS[number];
+export type Modules = Record<ModuleKey, boolean>;
+
+export function defaultModules(): Modules {
+  const m = {} as Modules;
+  for (const k of MODULE_KEYS) m[k] = true;
+  return m;
+}
+
+export function cleanModules(v: unknown, base: Modules = defaultModules()): Modules {
+  const out = { ...base };
+  if (v && typeof v === 'object' && !Array.isArray(v)) {
+    const o = v as Record<string, unknown>;
+    for (const k of MODULE_KEYS) if (typeof o[k] === 'boolean') out[k] = o[k] as boolean;
+  }
+  return out;
 }
 
 /** Порт по умолчанию. Можно переопределить переменной TAB_PORT или в настройках. */
@@ -146,16 +168,37 @@ export interface Settings {
   telegramToken: string;
   telegramChatId: string;
   /** 1.9.0: счётчики на экране стрима — стиль и масштаб, %. */
-  /** 2.0.0: палитра панели и дока OBS. */
-  panelTheme: 'amethyst' | 'midnight' | 'graphite';
+  /** 3.0.0: отключаемые модули. */
+  modules: Modules;
+  /** 3.0.0: палитра, ширина, анимации и «Студия». */
+  panelTheme: 'amethyst' | 'midnight' | 'graphite' | 'neon';
+  panelWidth: 'wide' | 'compact';
+  panelMotion: 'vivid' | 'calm' | 'minimal';
+  studioLocked: boolean;
+  studioPreviewFps: 0 | 1 | 2 | 5 | 60;
+  studioLayout: string;
   counterStyle: 'dark' | 'light' | 'clear' | 'twitch';
   counterScale: number;
   /** 1.7.0: награды бота доступны только во время эфира (вне эфира — на паузе в Twitch). */
   rewardsOnlyLive: boolean;
   /** 1.7.0: шаутаут рейдеру автоматически. */
   autoShoutout: boolean;
-  /** 2.1.0: общий чат — Twitch и YouTube (официальный API: свой клиент Google, секрет в базе — зашифрован). */
+  /** 2.1.0 / 3.0.0: общий чат, перевод, аккаунт бота, анонс старта, смайлы, подсветка и док. */
   chatAutoTranslate: boolean;
+  chatAutoTranslatePostToChat: boolean;
+  chatAutoTranslateUserCooldownSec: number;
+  chatAutoTranslateBannedWords: string;
+  streamOnlineAnnounce: boolean;
+  streamOnlineMessage: string;
+  streamOnlineAnnounceColor: 'off' | 'primary' | 'blue' | 'green' | 'orange' | 'purple';
+  chatEmotes7tv: boolean;
+  chatEmotesBttv: boolean;
+  chatEmotesFfz: boolean;
+  chatFontSize: number;
+  chatDockHoverPause: boolean;
+  chatDockHighlight: boolean;
+  chatDockHighlightWords: string;
+  chatDockHighlightSound: boolean;
   chatTwitch: boolean;
   chatYoutube: boolean;
   chatKick: boolean;
@@ -166,7 +209,10 @@ export interface Settings {
   youtubeClientSecret: string;
   /** Чат на экране стрима: выключен, только Twitch или все площадки (риск по правилам Twitch — на стримере). */
   chatOverlay: 'off' | 'twitch' | 'all';
-  chatOverlayStyle: 'dark' | 'light' | 'clear';
+  chatOverlayStyle: 'neon' | 'dark' | 'light' | 'clear';
+  chatOverlayBadges: boolean;
+  chatOverlayPlatformIcon: 'auto' | 'always' | 'off';
+  chatOverlayMax: number;
   chatOverlayScale: number;
   /** Через сколько секунд сообщение исчезает с экрана (0 — не исчезает). */
   chatOverlayHideSec: number;
@@ -246,12 +292,32 @@ export function defaultSettings(): Settings {
     telegramEnabled: false,
     telegramToken: '',
     telegramChatId: '',
+    modules: defaultModules(),
     panelTheme: 'amethyst',
+    panelWidth: 'wide',
+    panelMotion: 'calm',
+    studioLocked: true,
+    studioPreviewFps: 2,
+    studioLayout: '',
     counterStyle: 'dark',
     counterScale: 100,
     rewardsOnlyLive: false,
     autoShoutout: false,
     chatAutoTranslate: false,
+    chatAutoTranslatePostToChat: false,
+    chatAutoTranslateUserCooldownSec: 15,
+    chatAutoTranslateBannedWords: '',
+    streamOnlineAnnounce: false,
+    streamOnlineMessage: '{channel} начал стрим: {title} ({game})',
+    streamOnlineAnnounceColor: 'purple',
+    chatEmotes7tv: true,
+    chatEmotesBttv: true,
+    chatEmotesFfz: true,
+    chatFontSize: 14,
+    chatDockHoverPause: true,
+    chatDockHighlight: true,
+    chatDockHighlightWords: '',
+    chatDockHighlightSound: false,
     chatTwitch: true,
     chatYoutube: false,
     chatKick: false, kickChannel: '',
@@ -260,6 +326,9 @@ export function defaultSettings(): Settings {
     youtubeClientSecret: '',
     chatOverlay: 'off',
     chatOverlayStyle: 'dark',
+    chatOverlayBadges: true,
+    chatOverlayPlatformIcon: 'auto',
+    chatOverlayMax: 12,
     chatOverlayScale: 100,
     chatOverlayHideSec: 30,
   };
@@ -329,15 +398,79 @@ export function validateSettingsPatch(patch: Record<string, unknown>): { ok: Par
         }
         case 'counterScale': num(k, 50, 300); break;
         case 'chatOverlayScale': num(k, 50, 300); break;
+        case 'chatOverlayMax': num(k, 3, 30); break;
         case 'chatOverlayHideSec': num(k, 0, 3600); break;
+        case 'chatFontSize': num(k, 11, 24); break;
         case 'chatOverlay':
           if (!['off', 'twitch', 'all'].includes(String(patch[k]))) throw new Error('Неверный режим чата на экране');
           out[k] = patch[k]; break;
         case 'chatOverlayStyle':
-          if (!['dark', 'light', 'clear'].includes(String(patch[k]))) throw new Error('Неверный стиль чата на экране');
+          if (!['neon', 'dark', 'light', 'clear'].includes(String(patch[k]))) throw new Error('Неверный стиль чата на экране');
           out[k] = patch[k]; break;
-        case 'chatAutoTranslate':
-          out[k] = patch[k] === true; break;
+        case 'chatOverlayPlatformIcon':
+          if (!['auto', 'always', 'off'].includes(String(patch[k]))) throw new Error('Неверный режим значка площадки');
+          out[k] = patch[k]; break;
+        case 'chatOverlayBadges':
+        case 'chatEmotes7tv': case 'chatEmotesBttv': case 'chatEmotesFfz':
+        case 'chatDockHoverPause': case 'chatDockHighlight': case 'chatDockHighlightSound':
+        case 'chatAutoTranslate': case 'chatAutoTranslatePostToChat': case 'streamOnlineAnnounce':
+        case 'studioLocked':
+          out[k] = Boolean(patch[k]); break;
+        case 'chatAutoTranslateUserCooldownSec': num(k, 0, 300); break;
+        case 'chatAutoTranslateBannedWords':
+        case 'chatDockHighlightWords': {
+          const v = String(patch[k] ?? '');
+          if (v.length > 2000) throw new Error('Список слов слишком длинный');
+          out[k] = v; break;
+        }
+        case 'streamOnlineMessage': {
+          const v = String(patch[k] ?? '').replace(/[\r\n]+/g, ' ').trim();
+          if (v.length > 400) throw new Error('Сообщение о начале стрима слишком длинное');
+          out[k] = v; break;
+        }
+        case 'streamOnlineAnnounceColor':
+          if (!['off', 'primary', 'blue', 'green', 'orange', 'purple'].includes(String(patch[k]))) throw new Error('Неверный цвет объявления в чате');
+          out[k] = patch[k]; break;
+        case 'panelWidth':
+          if (!['wide', 'compact'].includes(String(patch[k]))) throw new Error('Неверная ширина панели');
+          out[k] = patch[k]; break;
+        case 'panelMotion':
+          if (!['vivid', 'calm', 'minimal'].includes(String(patch[k]))) throw new Error('Неверный режим анимаций');
+          out[k] = patch[k]; break;
+        case 'studioPreviewFps': {
+          const v = Number(patch[k]);
+          if (![0, 1, 2, 5, 60].includes(v)) throw new Error('Неверная частота предпросмотра');
+          out[k] = v; break;
+        }
+        case 'studioLayout': {
+          const v = String(patch[k] ?? '');
+          if (v.length > 4000) throw new Error('Неверная раскладка студии');
+          if (v) {
+            let parsed: unknown;
+            try { parsed = JSON.parse(v); } catch { throw new Error('Неверная раскладка студии'); }
+            if (!Array.isArray(parsed) || parsed.length > 20) throw new Error('Неверная раскладка студии');
+            for (const it of parsed) {
+              if (!it || typeof it !== 'object' || Array.isArray(it)) throw new Error('Неверная раскладка студии');
+              const o = it as Record<string, unknown>;
+              if (typeof o.id !== 'string' || !/^[a-z]{1,20}$/.test(o.id)) throw new Error('Неверная раскладка студии');
+              const w = Number(o.w), r = Number(o.r);
+              if (!Number.isInteger(w) || w < 3 || w > 12 || !Number.isInteger(r) || r < 2 || r > 12) throw new Error('Неверная раскладка студии');
+              if (o.hidden !== undefined && typeof o.hidden !== 'boolean') throw new Error('Неверная раскладка студии');
+            }
+          }
+          out[k] = v; break;
+        }
+        case 'modules': {
+          if (!patch[k] || typeof patch[k] !== 'object' || Array.isArray(patch[k])) throw new Error('Неверный список модулей');
+          const obj = patch[k] as Record<string, unknown>;
+          const partial: Partial<Modules> = {};
+          for (const mk of MODULE_KEYS) {
+            if (!(mk in obj)) continue;
+            if (typeof obj[mk] !== 'boolean') throw new Error('Значения модулей должны быть true или false');
+            partial[mk] = obj[mk] as boolean;
+          }
+          out[k] = partial; break;
+        }
         case 'chatKick': case 'chatVk':
           out[k] = Boolean(patch[k]); break;
         case 'kickChannel': case 'vkChannel': {
@@ -366,7 +499,7 @@ export function validateSettingsPatch(patch: Record<string, unknown>): { ok: Par
           if (!['dark', 'light', 'clear', 'twitch'].includes(String(patch[k]))) throw new Error('Неверный стиль счётчиков');
           out[k] = patch[k]; break;
         case 'panelTheme':
-          if (!['amethyst', 'midnight', 'graphite'].includes(String(patch[k]))) throw new Error('Неверная палитра панели');
+          if (!['amethyst', 'midnight', 'graphite', 'neon'].includes(String(patch[k]))) throw new Error('Неверная палитра панели');
           out[k] = patch[k]; break;
         case 'ttsReview':
           if (!['off', 'new', 'all'].includes(String(patch[k]))) throw new Error('Неверный режим проверки текста');

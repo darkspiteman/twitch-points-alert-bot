@@ -60,7 +60,9 @@ test('phone commands, pairing, revocation and isolation from desktop management'
   const directives = (page.headers.get('content-security-policy') ?? '').split(';').map(d => d.trim().split(/\s+/));
   const sources = (name: string) => directives.find(([key]) => key === name)?.slice(1);
   assert.deepEqual(new Set(sources('img-src')), new Set([
-    "'self'", 'https://static-cdn.jtvnw.net', 'https://files.kick.com/emotes/', 'https://images.live.vkvideo.ru/smile/',
+    "'self'", 'https://static-cdn.jtvnw.net',
+    'https://cdn.7tv.app/emote/', 'https://cdn.betterttv.net/emote/', 'https://cdn.frankerfacez.com/emote/',
+    'https://files.kick.com/emotes/', 'https://images.live.vkvideo.ru/smile/',
   ]));
   assert.deepEqual(sources('default-src'), ["'self'"]);
   assert.deepEqual(sources('frame-ancestors'), ["'none'"]);

@@ -26,8 +26,10 @@ export const SCOPE_CHATTERS = 'moderator:read:chatters';
 export const SCOPE_MARKERS = 'channel:manage:broadcast';
 /** 1.7.0: шаутаут рейдеру. */
 export const SCOPE_SHOUTOUTS = 'moderator:manage:shoutouts';
+/** 3.0.0: события битсов (Cheer). */
+export const SCOPE_BITS = 'bits:read';
 /** Права для статистики: запрашиваются при входе, но не обязательны (без них бот работает, а статистика неполная). */
-export const STATS_SCOPES = [SCOPE_FOLLOWERS, SCOPE_SUBS, SCOPE_CHATTERS, SCOPE_MARKERS, SCOPE_SHOUTOUTS];
+export const STATS_SCOPES = [SCOPE_FOLLOWERS, SCOPE_SUBS, SCOPE_CHATTERS, SCOPE_MARKERS, SCOPE_SHOUTOUTS, SCOPE_BITS];
 
 /** Подписки EventSub для статистики (создаются вместе с подпиской на награды, ошибки не мешают наградам). */
 export const STATS_EVENTS: Array<{ type: string; version: string; condition: (uid: string) => Record<string, string>; scope?: string }> = [
@@ -36,6 +38,7 @@ export const STATS_EVENTS: Array<{ type: string; version: string; condition: (ui
   { type: 'channel.subscription.message', version: '1', condition: (uid) => ({ broadcaster_user_id: uid }), scope: SCOPE_SUBS },
   { type: 'channel.subscription.gift', version: '1', condition: (uid) => ({ broadcaster_user_id: uid }), scope: SCOPE_SUBS },
   { type: 'channel.raid', version: '1', condition: (uid) => ({ to_broadcaster_user_id: uid }) },
+  { type: 'channel.cheer', version: '1', condition: (uid) => ({ broadcaster_user_id: uid }), scope: SCOPE_BITS },
   { type: 'stream.online', version: '1', condition: (uid) => ({ broadcaster_user_id: uid }) },
   { type: 'stream.offline', version: '1', condition: (uid) => ({ broadcaster_user_id: uid }) },
 ];
@@ -50,7 +53,7 @@ export const KNOWN_BOTS = new Set([
 
 export const OVERLAY_FIELDS = ['session', 'viewers', 'chatters', 'followers', 'followersSession', 'subs', 'subPoints', 'bitrate', 'resolution', 'dropped', 'health'] as const;
 
-export type FeedKind = 'follow' | 'sub' | 'resub' | 'gift' | 'raid' | 'join' | 'redeem' | 'marker';
+export type FeedKind = 'follow' | 'sub' | 'resub' | 'gift' | 'raid' | 'cheer' | 'join' | 'redeem' | 'marker';
 /** Событие ленты. first — зритель впервые на канале; text — название награды. */
 export interface FeedItem { kind: FeedKind; name: string; at: number; n?: number; tier?: string; first?: boolean; text?: string; uid?: string; so?: boolean }
 
@@ -275,6 +278,11 @@ export class StreamAppController extends EventEmitter {
   restart(): void { if (!this.running) return; this.cur.restart(); }
   request(requestType: string, requestData?: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>> {
     return this.cur.request(requestType, requestData, timeoutMs);
+  }
+  getAudioLevels(): Record<string, number> { return this.cur.getAudioLevels(); }
+  getHiddenMixerSources(): Promise<Set<string>> {
+    if (this.activeApp === 'streamlabs') return this.slClient.getHiddenMixerSources();
+    return Promise.resolve(new Set());
   }
 }
 
@@ -713,6 +721,12 @@ export class StreamStats extends EventEmitter {
         const from = String(ev.from_broadcaster_user_name ?? '');
         if (this.session.raids.length < 50) this.session.raids.push({ name: from, viewers: Number(ev.viewers) || 0 });
         this.addFeed({ kind: 'raid', name: from, at: now, n: Number(ev.viewers) || 0, uid: String(ev.from_broadcaster_user_id ?? '') || undefined });
+        break;
+      }
+      case 'channel.cheer': {
+        const bits = Number(ev.bits) || 0;
+        const msgText = String(ev.message ?? '').trim().slice(0, 140);
+        this.addFeed({ kind: 'cheer', name: ev.is_anonymous ? '' : name, at: now, n: bits, text: msgText || undefined });
         break;
       }
       case 'stream.online': {

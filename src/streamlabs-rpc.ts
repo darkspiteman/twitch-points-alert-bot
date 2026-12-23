@@ -61,6 +61,8 @@ interface SceneItemRef {
 
 interface SlobsSceneItem {
   resourceId?: string;
+  id?: string;
+  parentId?: string;
   sceneItemId?: string;
   sceneId?: string;
   sourceId?: string;
@@ -184,6 +186,22 @@ export class StreamlabsClient extends EventEmitter {
   get state(): ObsState { return this._state; }
   get message(): string { return this._message; }
   get mics(): ObsMic[] { return this._state === 'ok' ? this._mics.map((m) => ({ ...m })) : []; }
+
+  /** Streamlabs Remote Control не шлёт непрерывные VU-метры по RPC, поэтому возвращаем пустой словарь. */
+  getAudioLevels(): Record<string, number> { return {}; }
+
+  /** Источники, скрытые в аудиомикшере Streamlabs Desktop (mixerHidden === true). */
+  async getHiddenMixerSources(): Promise<Set<string>> {
+    const hidden = new Set<string>();
+    if (this._state !== 'ok') return hidden;
+    try {
+      const list = await this.getAudioSources();
+      for (const a of list) {
+        if (a?.name && a.mixerHidden === true) hidden.add(String(a.name));
+      }
+    } catch { /* best-effort only */ }
+    return hidden;
+  }
 
   private setState(s: ObsState, message = ''): void {
     if (s === this._state && message === this._message) return;
@@ -600,9 +618,16 @@ export class StreamlabsClient extends EventEmitter {
 
     switch (requestType) {
       case 'GetSceneList': {
-        const scenes = await this.getScenes();
+        const [scenes, active] = await Promise.all([
+          this.getScenes(),
+          this.rpc('ScenesService', 'activeScene').catch(() => null) as Promise<{ name?: string } | null>,
+        ]);
+        const currentProgramSceneName = String(active?.name ?? scenes[0]?.name ?? '');
         // obsInventory() переворачивает список (как в OBS: снизу вверх), поэтому отдаём в обратном порядке.
-        return { scenes: scenes.map((s) => ({ sceneName: String(s.name ?? '') })).filter((s) => s.sceneName).reverse() };
+        return {
+          currentProgramSceneName,
+          scenes: scenes.map((s) => ({ sceneName: String(s.name ?? '') })).filter((s) => s.sceneName).reverse(),
+        };
       }
 
       case 'GetSceneItemList': {
@@ -610,17 +635,123 @@ export class StreamlabsClient extends EventEmitter {
         const [scenes, sources] = await Promise.all([this.getScenes(), this.getSources()]);
         const typeById = new Map(sources.map((s) => [String(s.sourceId ?? s.id ?? ''), String(s.type ?? '')]));
         const scene = scenes.find((s) => s.name === sceneName);
+        const sceneId = String(scene?.id ?? '');
         const nodes = Array.isArray(scene?.nodes) ? scene!.nodes! : [];
         const items = nodes
-          .map((n) => ({
-            sourceName: String(n.name ?? ''),
-            isGroup: n.sceneNodeType === 'folder',
-            inputKind: typeById.get(String(n.sourceId ?? '')) ?? '',
-          }))
-          .filter((i) => i.sourceName)
+          .filter((n) => n.name && !n.parentId)
+          .map((n) => {
+            const sourceName = String(n.name ?? '');
+            const sceneItemId = String(n.sceneItemId ?? n.id ?? '');
+            const sourceId = String(n.sourceId ?? '');
+            const isGroup = n.sceneNodeType === 'folder';
+            const resourceId = String(n.resourceId || `SceneItem["${sceneId}","${sceneItemId}","${sourceId}"]`);
+            const handle = this.registerHandle({
+              sceneId, sceneName, sceneItemId, sourceId, sourceName, resourceId,
+              width: Number(n.width) || 0, height: Number(n.height) || 0,
+            });
+            return {
+              sceneItemId: handle,
+              sourceName,
+              sceneItemEnabled: Boolean(n.visible),
+              isGroup,
+              inputKind: typeById.get(sourceId) ?? '',
+              sourceType: '',
+            };
+          })
           .reverse();
         return { sceneItems: items };
       }
+
+      case 'GetGroupSceneItemList': {
+        const groupName = String(requestData.sceneName ?? '');
+        const [scenes, sources] = await Promise.all([this.getScenes(), this.getSources()]);
+        const typeById = new Map(sources.map((s) => [String(s.sourceId ?? s.id ?? ''), String(s.type ?? '')]));
+        const items: Array<Record<string, unknown>> = [];
+        for (const scene of scenes) {
+          const nodes = Array.isArray(scene.nodes) ? scene.nodes : [];
+          const folder = nodes.find((n) => n.sceneNodeType === 'folder' && n.name === groupName);
+          if (!folder) continue;
+          const folderId = String(folder.id ?? folder.sceneItemId ?? '');
+          const sceneId = String(scene.id ?? '');
+          const sceneName = String(scene.name ?? '');
+          for (const n of nodes) {
+            if (!n.name || !folderId || String(n.parentId ?? '') !== folderId) continue;
+            const sourceName = String(n.name);
+            const sceneItemId = String(n.sceneItemId ?? n.id ?? '');
+            const sourceId = String(n.sourceId ?? '');
+            const resourceId = String(n.resourceId || `SceneItem["${sceneId}","${sceneItemId}","${sourceId}"]`);
+            const handle = this.registerHandle({
+              sceneId, sceneName, sceneItemId, sourceId, sourceName, resourceId,
+              width: Number(n.width) || 0, height: Number(n.height) || 0,
+            });
+            items.push({
+              sceneItemId: handle,
+              sourceName,
+              sceneItemEnabled: Boolean(n.visible),
+              isGroup: n.sceneNodeType === 'folder',
+              inputKind: typeById.get(sourceId) ?? '',
+              sourceType: '',
+            });
+          }
+          break;
+        }
+        return { sceneItems: items };
+      }
+
+      case 'GetStreamStatus': {
+        const st = (await this.rpc('StreamingService', 'getModel')) as Record<string, unknown> | null;
+        const status = String(st?.streamingStatus ?? 'offline').toLowerCase();
+        const startedAt = typeof st?.streamingStatusTime === 'string' ? Date.parse(st.streamingStatusTime) : NaN;
+        const outputActive = status === 'live' || status === 'reconnecting';
+        return {
+          outputActive,
+          outputReconnecting: status === 'reconnecting',
+          outputDuration: outputActive && Number.isFinite(startedAt) ? Math.max(0, Date.now() - startedAt) : 0,
+        };
+      }
+
+      case 'StartStream': {
+        const st = (await this.rpc('StreamingService', 'getModel')) as Record<string, unknown> | null;
+        const status = String(st?.streamingStatus ?? 'offline').toLowerCase();
+        if (status !== 'live' && status !== 'reconnecting') await this.rpc('StreamingService', 'toggleStreaming');
+        return {};
+      }
+
+      case 'StopStream': {
+        const st = (await this.rpc('StreamingService', 'getModel')) as Record<string, unknown> | null;
+        const status = String(st?.streamingStatus ?? 'offline').toLowerCase();
+        if (status === 'live' || status === 'reconnecting') await this.rpc('StreamingService', 'toggleStreaming');
+        return {};
+      }
+
+      case 'GetRecordStatus': {
+        const st = (await this.rpc('StreamingService', 'getModel')) as Record<string, unknown> | null;
+        const status = String(st?.recordingStatus ?? 'offline').toLowerCase();
+        const startedAt = typeof st?.recordingStatusTime === 'string' ? Date.parse(st.recordingStatusTime) : NaN;
+        const outputActive = status === 'recording';
+        return {
+          outputActive,
+          outputPaused: false,
+          outputDuration: outputActive && Number.isFinite(startedAt) ? Math.max(0, Date.now() - startedAt) : 0,
+        };
+      }
+
+      case 'StartRecord': {
+        const st = (await this.rpc('StreamingService', 'getModel')) as Record<string, unknown> | null;
+        const status = String(st?.recordingStatus ?? 'offline').toLowerCase();
+        if (status !== 'recording') await this.rpc('StreamingService', 'toggleRecording');
+        return {};
+      }
+
+      case 'StopRecord': {
+        const st = (await this.rpc('StreamingService', 'getModel')) as Record<string, unknown> | null;
+        const status = String(st?.recordingStatus ?? 'offline').toLowerCase();
+        if (status === 'recording') await this.rpc('StreamingService', 'toggleRecording');
+        return {};
+      }
+
+      case 'GetVirtualCamStatus':
+        return { outputActive: false };
 
       case 'GetInputList': {
         const sources = await this.getSources();
@@ -801,6 +932,11 @@ export class StreamlabsClient extends EventEmitter {
 
       case 'StartReplayBuffer': {
         await this.rpc('StreamingService', 'startReplayBuffer');
+        return {};
+      }
+
+      case 'StopReplayBuffer': {
+        await this.rpc('StreamingService', 'stopReplayBuffer');
         return {};
       }
 
